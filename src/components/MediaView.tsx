@@ -1,0 +1,178 @@
+'use client';
+
+import { useRef, useState } from 'react';
+import { Film, Folder, Image as ImageIcon, Send, Trash2, Upload } from 'lucide-react';
+import type { MediaAsset } from './types';
+
+interface MediaViewProps {
+  assets: MediaAsset[];
+  onRefresh: () => void;
+  onUseAssetInComposer: (assetId: string) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaViewProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [folderFilter, setFolderFilter] = useState<string>('ALL');
+  const [uploadFolder, setUploadFolder] = useState('Launches');
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const folders = ['ALL', ...new Set(assets.map((a) => a.folder))];
+  const visible =
+    folderFilter === 'ALL' ? assets : assets.filter((a) => a.folder === folderFilter);
+
+  async function handleFileSelect(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setError(null);
+    setUploading(true);
+    try {
+      for (const file of Array.from(files)) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('folder', uploadFolder.trim() || 'General');
+        const res = await fetch('/api/v1/media', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || `Failed uploading ${file.name}`);
+          break;
+        }
+      }
+      onRefresh();
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = '';
+    }
+  }
+
+  async function deleteAsset(id: string) {
+    await fetch(`/api/v1/media?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Upload & Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e4de] bg-white p-4">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {folders.map((folder) => (
+            <button
+              key={folder}
+              type="button"
+              onClick={() => setFolderFilter(folder)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                folderFilter === folder
+                  ? 'bg-[#141413] text-white'
+                  : 'bg-[#f2f1ed] text-[#52524e] hover:text-[#141413]'
+              }`}
+            >
+              <Folder className="h-3.5 w-3.5" />
+              {folder === 'ALL' ? `All Assets (${assets.length})` : folder}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={uploadFolder}
+            onChange={(e) => setUploadFolder(e.target.value)}
+            placeholder="Target folder"
+            aria-label="Target folder"
+            className="w-32 rounded-lg border border-[#d4d3cb] px-2.5 py-1.5 text-xs"
+          />
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
+            multiple
+            onChange={(e) => handleFileSelect(e.target.files)}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={uploading}
+            onClick={() => inputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
+          >
+            <Upload className="h-3.5 w-3.5" />
+            {uploading ? 'Uploading...' : 'Upload Media'}
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* Asset Grid */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {visible.map((asset) => (
+          <div
+            key={asset.id}
+            className="flex flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white"
+          >
+            <div className="relative aspect-square bg-[#f2f1ed]">
+              {asset.kind === 'video' ? (
+                <video
+                  src={asset.public_url}
+                  controls
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <img
+                  src={asset.public_url}
+                  alt={asset.alt_text || asset.filename}
+                  className="h-full w-full object-cover"
+                />
+              )}
+              <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded bg-black/75 px-2 py-0.5 text-[10px] font-medium text-white uppercase">
+                {asset.kind === 'video' ? (
+                  <Film className="h-3 w-3" />
+                ) : (
+                  <ImageIcon className="h-3 w-3" />
+                )}
+                {asset.folder}
+              </span>
+            </div>
+
+            <div className="flex flex-1 flex-col justify-between p-3">
+              <div>
+                <p className="truncate text-xs font-semibold text-[#141413]">{asset.filename}</p>
+                <p className="mt-0.5 text-[11px] text-[#5c5b56] tabular-nums">
+                  {formatBytes(asset.bytes)}
+                  {asset.width && asset.height ? ` · ${asset.width}×${asset.height}` : ''}
+                </p>
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onUseAssetInComposer(asset.id)}
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#141413] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#2a2a28]"
+                >
+                  <Send className="h-3 w-3" />
+                  Use in Post
+                </button>
+                <button
+                  type="button"
+                  onClick={() => deleteAsset(asset.id)}
+                  aria-label={`Delete ${asset.filename}`}
+                  className="rounded-lg border border-[#e5e4de] p-1.5 text-[#5c5b56] hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,825 @@
+'use client';
+
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  CalendarClock,
+  Check,
+  Clock,
+  FileText,
+  ImagePlus,
+  MessageSquarePlus,
+  Plus,
+  Repeat,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  PROVIDER_CATALOG,
+  validateVariantContent,
+  type PostFormat,
+  type RepeatInterval,
+  type SlideItem,
+} from '@/shared/contracts';
+import type { ComposerPrefill, MediaAsset, SocialChannel } from './types';
+import { ProviderIcon } from './ProviderBadge';
+
+interface ComposerModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+  channels: SocialChannel[];
+  assets: MediaAsset[];
+  tags: Array<{ id: string; name: string; color: string }>;
+  signatures: Array<{ id: string; name: string; content: string }>;
+  prefill?: ComposerPrefill | null;
+}
+
+interface ChannelDraftState {
+  customized: boolean;
+  format: PostFormat;
+  items: SlideItem[];
+  firstComment: string;
+}
+
+function defaultLocalDatetime(iso?: string): string {
+  const date = iso ? new Date(iso) : new Date(Date.now() + 2 * 3600_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+export function ComposerModal({
+  open,
+  onClose,
+  onSaved,
+  channels,
+  assets,
+  tags,
+  signatures,
+  prefill,
+}: ComposerModalProps) {
+  const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
+  const [activeTab, setActiveTab] = useState<string>('global');
+  const [title, setTitle] = useState('');
+  const [globalSlides, setGlobalSlides] = useState<SlideItem[]>([
+    { id: 'slide_1', text: '', mediaIds: [] },
+  ]);
+  const [globalFirstComment, setGlobalFirstComment] = useState('');
+  const [overrides, setOverrides] = useState<Record<string, ChannelDraftState>>({});
+  const [scheduledLocal, setScheduledLocal] = useState(defaultLocalDatetime());
+  const [repeatInterval, setRepeatInterval] = useState<RepeatInterval>('NONE');
+  const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [busyMode, setBusyMode] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setBusyMode(null);
+    setActiveTab('global');
+    setTitle(prefill?.title ?? '');
+    setScheduledLocal(defaultLocalDatetime(prefill?.scheduledAt));
+    setRepeatInterval('NONE');
+    setSelectedTagIds([]);
+    setGlobalFirstComment('');
+
+    const initialGlobalText = prefill?.globalContent ?? '';
+    const initialMedia = prefill?.mediaIds ?? [];
+    setGlobalSlides([{ id: 'slide_1', text: initialGlobalText, mediaIds: initialMedia }]);
+
+    const connected = channels.filter((c) => c.status === 'CONNECTED');
+    const nextOverrides: Record<string, ChannelDraftState> = {};
+
+    if (prefill?.perProviderDrafts && prefill.perProviderDrafts.length > 0) {
+      const matchedIds: string[] = [];
+      for (const draft of prefill.perProviderDrafts) {
+        const ch = connected.find((c) => c.provider === draft.provider);
+        if (!ch) continue;
+        matchedIds.push(ch.id);
+        nextOverrides[ch.id] = {
+          customized: true,
+          format: draft.format,
+          items: draft.slides.map((t, i) => ({
+            id: `slide_${i + 1}`,
+            text: t,
+            mediaIds: i === 0 ? initialMedia : [],
+          })),
+          firstComment: draft.firstComment ?? '',
+        };
+      }
+      setSelectedChannelIds(matchedIds.length ? matchedIds : connected.slice(0, 2).map((c) => c.id));
+    } else {
+      setSelectedChannelIds(connected.slice(0, 2).map((c) => c.id));
+    }
+
+    for (const ch of connected) {
+      if (!nextOverrides[ch.id]) {
+        const cap = PROVIDER_CATALOG[ch.provider];
+        nextOverrides[ch.id] = {
+          customized: false,
+          format: cap.formats[0] ?? 'POST',
+          items: [{ id: 'slide_1', text: initialGlobalText, mediaIds: initialMedia }],
+          firstComment: '',
+        };
+      }
+    }
+    setOverrides(nextOverrides);
+  }, [open, prefill, channels]);
+
+  const assetMap = useMemo(() => {
+    const map: Record<string, MediaAsset> = {};
+    for (const a of assets) map[a.id] = a;
+    return map;
+  }, [assets]);
+
+  const selectedChannels = useMemo(
+    () => channels.filter((c) => selectedChannelIds.includes(c.id)),
+    [channels, selectedChannelIds]
+  );
+
+  if (!open) return null;
+
+  function toggleChannel(id: string) {
+    setSelectedChannelIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  }
+
+  function getEffectiveChannelState(ch: SocialChannel): ChannelDraftState {
+    const ov = overrides[ch.id];
+    const cap = PROVIDER_CATALOG[ch.provider];
+    if (ov && ov.customized) return ov;
+    return {
+      customized: false,
+      format: ov?.format ?? cap.formats[0] ?? 'POST',
+      items: globalSlides,
+      firstComment: globalFirstComment,
+    };
+  }
+
+  const activeChannel = activeTab === 'global' ? null : channels.find((c) => c.id === activeTab) ?? null;
+  const activeSlides = activeChannel ? getEffectiveChannelState(activeChannel).items : globalSlides;
+  const activeFirstComment = activeChannel
+    ? getEffectiveChannelState(activeChannel).firstComment
+    : globalFirstComment;
+
+  function updateActiveSlides(updater: (prev: SlideItem[]) => SlideItem[]) {
+    if (!activeChannel) {
+      setGlobalSlides((prev) => updater(prev));
+    } else {
+      setOverrides((prev) => {
+        const current = getEffectiveChannelState(activeChannel);
+        return {
+          ...prev,
+          [activeChannel.id]: {
+            ...current,
+            customized: true,
+            items: updater(current.items),
+          },
+        };
+      });
+    }
+  }
+
+  function updateActiveFirstComment(val: string) {
+    if (!activeChannel) {
+      setGlobalFirstComment(val);
+    } else {
+      setOverrides((prev) => {
+        const current = getEffectiveChannelState(activeChannel);
+        return {
+          ...prev,
+          [activeChannel.id]: { ...current, customized: true, firstComment: val },
+        };
+      });
+    }
+  }
+
+  function updateChannelFormat(channelId: string, format: PostFormat) {
+    setOverrides((prev) => {
+      const ch = channels.find((c) => c.id === channelId)!;
+      const current = getEffectiveChannelState(ch);
+      return {
+        ...prev,
+        [channelId]: { ...current, format },
+      };
+    });
+  }
+
+  function attachAssetToFirstSlide(assetId: string) {
+    updateActiveSlides((prev) =>
+      prev.map((slide, idx) =>
+        idx === 0
+          ? {
+              ...slide,
+              mediaIds: slide.mediaIds.includes(assetId)
+                ? slide.mediaIds.filter((id) => id !== assetId)
+                : [...slide.mediaIds, assetId],
+            }
+          : slide
+      )
+    );
+  }
+
+  function insertSignature(content: string) {
+    updateActiveSlides((prev) =>
+      prev.map((slide, idx) =>
+        idx === prev.length - 1
+          ? { ...slide, text: `${slide.text.trimEnd()}\n\n${content}`.trim() }
+          : slide
+      )
+    );
+  }
+
+  const previewChannel = activeChannel ?? selectedChannels[0] ?? null;
+  const previewState = previewChannel ? getEffectiveChannelState(previewChannel) : null;
+  const previewCap = previewChannel ? PROVIDER_CATALOG[previewChannel.provider] : null;
+
+  const validationByChannel = selectedChannels.map((ch) => {
+    const st = getEffectiveChannelState(ch);
+    const kinds: Record<string, 'image' | 'video'> = {};
+    for (const a of assets) kinds[a.id] = a.kind;
+    return {
+      channel: ch,
+      issues: validateVariantContent(ch.provider, st.format, st.items, kinds),
+    };
+  });
+
+  const blockingErrors = validationByChannel.flatMap((v) =>
+    v.issues.filter((i) => i.severity === 'error').map((i) => `${v.channel.display_name}: ${i.message}`)
+  );
+
+  async function submit(mode: 'DRAFT' | 'IN_REVIEW' | 'QUEUE' | 'SCHEDULE' | 'PUBLISH_NOW') {
+    setError(null);
+    if (selectedChannels.length === 0) {
+      setError('Select at least one connected social channel.');
+      return;
+    }
+    if (blockingErrors.length > 0 && mode !== 'DRAFT') {
+      setError(blockingErrors[0]!);
+      return;
+    }
+    setBusyMode(mode);
+    try {
+      const variants = selectedChannels.map((ch) => {
+        const st = getEffectiveChannelState(ch);
+        return {
+          channelId: ch.id,
+          format: st.format,
+          items: st.items,
+          firstComment: st.firstComment.trim() || null,
+          firstCommentDelayMinutes: 0,
+          settings: {},
+        };
+      });
+
+      const res = await fetch('/api/v1/posts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim() || globalSlides[0]?.text.slice(0, 64) || 'Scheduled post',
+          globalContent: globalSlides.map((s) => s.text).join('\n\n'),
+          mode,
+          scheduledAt:
+            mode === 'SCHEDULE' || mode === 'IN_REVIEW'
+              ? new Date(scheduledLocal).toISOString()
+              : null,
+          repeatInterval,
+          tagIds: selectedTagIds,
+          variants,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Failed to save post.');
+        setBusyMode(null);
+        return;
+      }
+      onSaved();
+      onClose();
+    } catch {
+      setError('Network error while saving post.');
+      setBusyMode(null);
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create and schedule post"
+    >
+      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-3.5">
+          <div>
+            <h2 className="text-base font-semibold text-[#141413]">Create Post</h2>
+            <p className="text-xs text-[#5c5b56]">
+              Write once globally, then override captions, formats, or threads per channel.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close composer"
+            className="rounded-lg p-1.5 text-[#52524e] hover:bg-[#f2f1ed]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Channel Picker Strip */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#e5e4de] bg-[#f8f8f6] px-5 py-2.5">
+          <span className="text-xs font-medium text-[#52524e]">Publish to:</span>
+          {channels.map((ch) => {
+            const active = selectedChannelIds.includes(ch.id);
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => toggleChannel(ch.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  active
+                    ? 'border-[#0f766e] bg-[#f0fdfa] text-[#0f766e]'
+                    : 'border-[#e5e4de] bg-white text-[#52524e] hover:border-[#d4d3cb]'
+                }`}
+              >
+                <ProviderIcon provider={ch.provider} className="h-3.5 w-3.5" />
+                <span>@{ch.username}</span>
+                {active && <Check className="h-3 w-3" />}
+              </button>
+            );
+          })}
+          {channels.length === 0 && (
+            <span className="text-xs text-amber-700">
+              No channels connected yet — connect Instagram or another channel first.
+            </span>
+          )}
+        </div>
+
+        {/* Main 2-column body */}
+        <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
+          {/* Left: Editor */}
+          <div className="flex flex-col border-b border-[#e5e4de] p-5 lg:col-span-7 lg:border-r lg:border-b-0">
+            {/* Global vs Per-channel tabs */}
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
+              <button
+                type="button"
+                onClick={() => setActiveTab('global')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                  activeTab === 'global'
+                    ? 'bg-[#141413] text-white'
+                    : 'bg-[#f2f1ed] text-[#52524e] hover:text-[#141413]'
+                }`}
+              >
+                Global Copy
+              </button>
+              {selectedChannels.map((ch) => {
+                const isCustom = overrides[ch.id]?.customized;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => setActiveTab(ch.id)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+                      activeTab === ch.id
+                        ? 'bg-[#0f766e] text-white'
+                        : 'bg-[#f2f1ed] text-[#52524e] hover:text-[#141413]'
+                    }`}
+                  >
+                    <ProviderIcon provider={ch.provider} className="h-3 w-3" />
+                    <span>{PROVIDER_CATALOG[ch.provider].shortName}</span>
+                    {isCustom && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Optional format selector when viewing a specific channel */}
+            {activeChannel && (
+              <div className="mt-3 flex items-center justify-between rounded-lg bg-[#f8f8f6] px-3 py-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-[#52524e]">Format:</span>
+                  {PROVIDER_CATALOG[activeChannel.provider].formats.map((fmt) => {
+                    const currentFmt = getEffectiveChannelState(activeChannel).format;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => updateChannelFormat(activeChannel.id, fmt)}
+                        className={`rounded px-2 py-0.5 font-medium ${
+                          currentFmt === fmt
+                            ? 'bg-[#141413] text-white'
+                            : 'bg-white text-[#52524e] border border-[#e5e4de]'
+                        }`}
+                      >
+                        {fmt}
+                      </button>
+                    );
+                  })}
+                </div>
+                {overrides[activeChannel.id]?.customized && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOverrides((prev) => ({
+                        ...prev,
+                        [activeChannel.id]: {
+                          ...prev[activeChannel.id]!,
+                          customized: false,
+                        },
+                      }))
+                    }
+                    className="text-[#0f766e] hover:underline"
+                  >
+                    Reset to global
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Internal Post Title */}
+            <div className="mt-3">
+              <input
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Campaign or post title (internal calendar label)"
+                className="w-full rounded-lg border border-[#e5e4de] px-3 py-1.5 text-xs text-[#141413] placeholder:text-[#5c5b56]"
+              />
+            </div>
+
+            {/* Slides / Thread items */}
+            <div className="mt-3 space-y-3">
+              {activeSlides.map((slide, idx) => {
+                const limit = previewCap?.maxChars ?? 2200;
+                const over = slide.text.length > limit;
+                return (
+                  <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
+                      <span>{activeSlides.length > 1 ? `Post ${idx + 1} of ${activeSlides.length}` : 'Caption'}</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
+                          {slide.text.length} / {limit}
+                        </span>
+                        {activeSlides.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-red-600 hover:underline"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      rows={idx === 0 ? 5 : 3}
+                      value={slide.text}
+                      onChange={(e) =>
+                        updateActiveSlides((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
+                        )
+                      }
+                      placeholder="Write your caption, hook, or thread..."
+                      className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
+                    />
+                    {slide.mediaIds.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        {slide.mediaIds.map((mid) => {
+                          const asset = assetMap[mid];
+                          if (!asset) return null;
+                          return (
+                            <div
+                              key={mid}
+                              className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#f2f1ed]"
+                            >
+                              <img
+                                src={asset.public_url}
+                                alt={asset.filename}
+                                className="h-full w-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => attachAssetToFirstSlide(mid)}
+                                className="absolute top-0.5 right-0.5 rounded bg-black/70 p-0.5 text-white"
+                                aria-label="Remove media"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Editor Toolbar */}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowMediaPicker((s) => !s)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+                Media ({activeSlides[0]?.mediaIds.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateActiveSlides((prev) => [
+                    ...prev,
+                    { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
+                  ])
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add thread item
+              </button>
+              {signatures.length > 0 && (
+                <select
+                  aria-label="Insert signature"
+                  defaultValue=""
+                  onChange={(e) => {
+                    const sig = signatures.find((s) => s.id === e.target.value);
+                    if (sig) insertSignature(sig.content);
+                    e.target.value = '';
+                  }}
+                  className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#52524e]"
+                >
+                  <option value="">Insert signature...</option>
+                  {signatures.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {/* Inline Media Library Picker */}
+            {showMediaPicker && (
+              <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-3">
+                <p className="mb-2 text-xs font-medium text-[#52524e]">
+                  Select assets from workspace library
+                </p>
+                <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                  {assets.map((asset) => {
+                    const picked = activeSlides[0]?.mediaIds.includes(asset.id);
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() => attachAssetToFirstSlide(asset.id)}
+                        className={`relative aspect-square overflow-hidden rounded-md border-2 ${
+                          picked ? 'border-[#0f766e]' : 'border-transparent'
+                        }`}
+                      >
+                        <img
+                          src={asset.public_url}
+                          alt={asset.filename}
+                          className="h-full w-full object-cover"
+                        />
+                        {picked && (
+                          <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
+                            <Check className="h-2.5 w-2.5" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* First Comment / Auto-Plug */}
+            <div className="mt-4 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-3">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#141413]">
+                <MessageSquarePlus className="h-3.5 w-3.5 text-[#0f766e]" />
+                <span>Auto first comment / plug (optional)</span>
+              </div>
+              <input
+                type="text"
+                value={activeFirstComment}
+                onChange={(e) => updateActiveFirstComment(e.target.value)}
+                placeholder="Drop hashtags, a CTA link, or follow-up comment published right after your post..."
+                className="mt-1.5 w-full rounded-md border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+              />
+            </div>
+
+            {/* Schedule, Repeat & Tags row */}
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="flex items-center gap-1 text-xs font-medium text-[#52524e]" htmlFor="sched-dt">
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  Schedule date &amp; time
+                </label>
+                <input
+                  id="sched-dt"
+                  type="datetime-local"
+                  value={scheduledLocal}
+                  onChange={(e) => setScheduledLocal(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-2.5 py-1.5 text-xs text-[#141413] tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="flex items-center gap-1 text-xs font-medium text-[#52524e]" htmlFor="repeat-sel">
+                  <Repeat className="h-3.5 w-3.5" />
+                  Evergreen repeat
+                </label>
+                <select
+                  id="repeat-sel"
+                  value={repeatInterval}
+                  onChange={(e) => setRepeatInterval(e.target.value as RepeatInterval)}
+                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+                >
+                  <option value="NONE">Publish once</option>
+                  <option value="WEEKLY">Repeat weekly</option>
+                  <option value="BIWEEKLY">Repeat every 2 weeks</option>
+                  <option value="MONTHLY">Repeat monthly</option>
+                </select>
+              </div>
+            </div>
+
+            {tags.length > 0 && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-[#5c5b56]">Tags:</span>
+                {tags.map((t) => {
+                  const active = selectedTagIds.includes(t.id);
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() =>
+                        setSelectedTagIds((prev) =>
+                          prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
+                        )
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                        active ? 'border-[#141413] bg-[#141413] text-white' : 'border-[#e5e4de] bg-white text-[#52524e]'
+                      }`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+                      {t.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Right: Live Platform Preview */}
+          <div className="flex flex-col bg-[#f8f8f6] p-5 lg:col-span-5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#52524e]">
+                Live Platform Preview
+              </h3>
+              {previewChannel && previewCap && (
+                <span className="text-xs font-medium text-[#141413]">
+                  {previewCap.name} ({previewState?.format})
+                </span>
+              )}
+            </div>
+
+            {previewChannel && previewState ? (
+              <div className="mt-3 space-y-3">
+                {previewState.items.map((slide, idx) => (
+                  <div
+                    key={slide.id}
+                    className="overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-2xs"
+                  >
+                    <div className="flex items-center gap-2.5 border-b border-[#f2f1ed] px-3.5 py-2.5">
+                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#141413] text-xs font-semibold text-white">
+                        {previewChannel.username.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-semibold text-[#141413]">
+                          {previewChannel.display_name}
+                        </p>
+                        <p className="truncate text-[11px] text-[#5c5b56]">
+                          @{previewChannel.username} · {previewState.format}
+                        </p>
+                      </div>
+                      {previewState.items.length > 1 && (
+                        <span className="rounded bg-[#f2f1ed] px-1.5 py-0.5 text-[10px] font-medium text-[#52524e] tabular-nums">
+                          {idx + 1}/{previewState.items.length}
+                        </span>
+                      )}
+                    </div>
+
+                    {slide.mediaIds.length > 0 && assetMap[slide.mediaIds[0]!] && (
+                      <div className="aspect-square max-h-64 w-full overflow-hidden bg-[#141413]">
+                        <img
+                          src={assetMap[slide.mediaIds[0]!]!.public_url}
+                          alt="Post preview media"
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+                    )}
+
+                    <div className="px-3.5 py-3">
+                      <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#141413]">
+                        {slide.text || (
+                          <span className="text-[#5c5b56]">Your caption preview will appear here...</span>
+                        )}
+                      </p>
+                      {idx === previewState.items.length - 1 && previewState.firstComment.trim() && (
+                        <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] px-2.5 py-2 text-[11px] text-[#52524e]">
+                          <span className="font-semibold text-[#141413]">First comment: </span>
+                          {previewState.firstComment}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+                {/* Live Validation Diagnostics */}
+                {validationByChannel.some((v) => v.issues.length > 0) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      <span>Platform Checks</span>
+                    </div>
+                    <ul className="mt-1.5 space-y-1">
+                      {validationByChannel.flatMap((v) =>
+                        v.issues.map((issue, i) => (
+                          <li key={`${v.channel.id}-${i}`} className="text-[11px]">
+                            <strong>{v.channel.display_name}:</strong> {issue.message}
+                          </li>
+                        ))
+                      )}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="mt-8 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">
+                Select at least one channel above to preview how your post renders.
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e5e4de] bg-white px-5 py-3">
+          <div className="text-xs text-red-700">{error}</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => submit('DRAFT')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Save Draft
+            </button>
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => submit('IN_REVIEW')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+            >
+              Submit for Approval
+            </button>
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => submit('QUEUE')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#f0fdfa] px-3 py-2 text-xs font-medium text-[#0f766e] hover:bg-teal-100"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Add to Queue
+            </button>
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => submit('SCHEDULE')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#141413] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
+            >
+              <CalendarClock className="h-3.5 w-3.5" />
+              {busyMode === 'SCHEDULE' ? 'Scheduling...' : 'Schedule'}
+            </button>
+            <button
+              type="button"
+              disabled={busyMode !== null}
+              onClick={() => submit('PUBLISH_NOW')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {busyMode === 'PUBLISH_NOW' ? 'Publishing...' : 'Publish Now'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

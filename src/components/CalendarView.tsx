@@ -1,0 +1,458 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import {
+  Calendar as CalendarIcon,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  List,
+  Plus,
+  Repeat,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { PostRecord, SocialChannel } from './types';
+import { ProviderPill, StatusBadge } from './ProviderBadge';
+
+interface CalendarViewProps {
+  posts: PostRecord[];
+  channels: SocialChannel[];
+  onRefresh: () => void;
+  onOpenComposer: (dateIso?: string) => void;
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function CalendarView({ posts, channels, onRefresh, onOpenComposer }: CalendarViewProps) {
+  const [viewMode, setViewMode] = useState<'month' | 'queue'>('month');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [channelFilter, setChannelFilter] = useState<string>('ALL');
+  const [cursor, setCursor] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
+  const [selectedPost, setSelectedPost] = useState<PostRecord | null>(null);
+  const [dragPostId, setDragPostId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const filteredPosts = useMemo(() => {
+    return posts.filter((p) => {
+      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      if (channelFilter !== 'ALL' && !p.variants.some((v) => v.channel_id === channelFilter)) {
+        return false;
+      }
+      return true;
+    });
+  }, [posts, statusFilter, channelFilter]);
+
+  const monthDays = useMemo(() => {
+    const year = cursor.getFullYear();
+    const month = cursor.getMonth();
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const start = new Date(year, month, 1 - firstWeekday);
+    return Array.from({ length: 35 }, (_, idx) => {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + idx);
+      return {
+        date: d,
+        key: d.toISOString().slice(0, 10),
+        inMonth: d.getMonth() === month,
+      };
+    });
+  }, [cursor]);
+
+  const postsByDay = useMemo(() => {
+    const map = new Map<string, PostRecord[]>();
+    for (const p of filteredPosts) {
+      const ref = p.scheduled_at || p.published_at || p.created_at;
+      const key = ref.slice(0, 10);
+      const list = map.get(key) ?? [];
+      list.push(p);
+      map.set(key, list);
+    }
+    return map;
+  }, [filteredPosts]);
+
+  async function reschedulePostToDate(postId: string, targetDateKey: string) {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+    const oldTime = target.scheduled_at ? new Date(target.scheduled_at) : new Date();
+    const [y, m, d] = targetDateKey.split('-').map(Number);
+    const updated = new Date(Date.UTC(y!, m! - 1, d!, oldTime.getUTCHours(), oldTime.getUTCMinutes()));
+    await fetch(`/api/v1/posts/${postId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reschedule', scheduledAt: updated.toISOString() }),
+    });
+    onRefresh();
+  }
+
+  async function runPostAction(postId: string, action: 'approve' | 'publish_now' | 'delete') {
+    setActionBusy(true);
+    try {
+      if (action === 'delete') {
+        await fetch(`/api/v1/posts/${postId}`, { method: 'DELETE' });
+        setSelectedPost(null);
+      } else {
+        await fetch(`/api/v1/posts/${postId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action }),
+        });
+      }
+      onRefresh();
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const todayKey = new Date().toISOString().slice(0, 10);
+
+  return (
+    <div className="space-y-4">
+      {/* Top Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e4de] bg-white px-4 py-3">
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg bg-[#f2f1ed] p-0.5 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setViewMode('month')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 ${
+                viewMode === 'month' ? 'bg-white text-[#141413] shadow-2xs' : 'text-[#52524e]'
+              }`}
+            >
+              <CalendarIcon className="h-3.5 w-3.5" />
+              Calendar
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('queue')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 ${
+                viewMode === 'queue' ? 'bg-white text-[#141413] shadow-2xs' : 'text-[#52524e]'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              Queue &amp; List
+            </button>
+          </div>
+
+          {viewMode === 'month' && (
+            <div className="flex items-center gap-1.5 pl-2">
+              <button
+                type="button"
+                aria-label="Previous month"
+                onClick={() => setCursor((c) => new Date(c.getFullYear(), c.getMonth() - 1, 1))}
+                className="rounded-md border border-[#e5e4de] p-1 text-[#52524e] hover:bg-[#f8f8f6]"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="min-w-32 text-center text-sm font-semibold text-[#141413]">
+                {cursor.toLocaleString('en-US', { month: 'long', year: 'numeric' })}
+              </span>
+              <button
+                type="button"
+                aria-label="Next month"
+                onClick={() => setCursor((c) => new Date(c.getFullYear(), c.getMonth() + 1, 1))}
+                className="rounded-md border border-[#e5e4de] p-1 text-[#52524e] hover:bg-[#f8f8f6]"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Filter by status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+          >
+            <option value="ALL">All statuses ({posts.length})</option>
+            <option value="QUEUED">Scheduled / Queued</option>
+            <option value="IN_REVIEW">In Review</option>
+            <option value="DRAFT">Draft</option>
+            <option value="PUBLISHED">Published</option>
+            <option value="FAILED">Failed</option>
+          </select>
+
+          <select
+            aria-label="Filter by channel"
+            value={channelFilter}
+            onChange={(e) => setChannelFilter(e.target.value)}
+            className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+          >
+            <option value="ALL">All channels</option>
+            {channels.map((c) => (
+              <option key={c.id} value={c.id}>
+                @{c.username} ({c.provider})
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Month Grid View */}
+      {viewMode === 'month' ? (
+        <div className="overflow-hidden rounded-xl border border-[#e5e4de] bg-white">
+          <div className="grid grid-cols-7 border-b border-[#e5e4de] bg-[#f8f8f6]">
+            {WEEKDAYS.map((day) => (
+              <div
+                key={day}
+                className="px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[#5c5b56]"
+              >
+                {day}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7 divide-x divide-y divide-[#e5e4de]">
+            {monthDays.map(({ date, key, inMonth }) => {
+              const dayPosts = postsByDay.get(key) ?? [];
+              const isToday = key === todayKey;
+              return (
+                <div
+                  key={key}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragPostId) {
+                      void reschedulePostToDate(dragPostId, key);
+                      setDragPostId(null);
+                    }
+                  }}
+                  className={`group min-h-32 p-2 transition ${
+                    inMonth ? 'bg-white' : 'bg-[#f8f8f6]/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium tabular-nums ${
+                        isToday
+                          ? 'bg-[#0f766e] text-white'
+                          : inMonth
+                            ? 'text-[#141413]'
+                            : 'text-[#5c5b56]'
+                      }`}
+                    >
+                      {date.getDate()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onOpenComposer(new Date(`${key}T10:00:00.000Z`).toISOString())}
+                      aria-label={`Schedule post on ${key}`}
+                      className="rounded p-0.5 text-[#5c5b56] opacity-0 transition hover:bg-[#f2f1ed] hover:text-[#141413] group-hover:opacity-100"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="mt-1.5 space-y-1.5">
+                    {dayPosts.map((post) => (
+                      <button
+                        key={post.id}
+                        type="button"
+                        draggable={post.status !== 'PUBLISHED'}
+                        onDragStart={() => setDragPostId(post.id)}
+                        onClick={() => setSelectedPost(post)}
+                        className="w-full rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-1.5 text-left transition hover:border-[#0f766e] hover:bg-white"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-[11px] font-semibold text-[#141413]">
+                            {post.title || post.global_content.slice(0, 32)}
+                          </span>
+                          {post.repeat_interval !== 'NONE' && (
+                            <Repeat className="h-3 w-3 shrink-0 text-[#0f766e]" />
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          <StatusBadge status={post.status} />
+                          {post.variants.slice(0, 2).map((v) => (
+                            <ProviderPill key={v.id} provider={v.provider} size="xs" />
+                          ))}
+                          {post.variants.length > 2 && (
+                            <span className="text-[10px] text-[#5c5b56]">
+                              +{post.variants.length - 2}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        /* Queue / List View */
+        <div className="space-y-2.5">
+          {filteredPosts.map((post) => (
+            <div
+              key={post.id}
+              onClick={() => setSelectedPost(post)}
+              className="flex cursor-pointer flex-wrap items-center justify-between gap-4 rounded-xl border border-[#e5e4de] bg-white px-4 py-3.5 transition hover:border-[#0f766e]"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status={post.status} />
+                  <h3 className="truncate text-sm font-semibold text-[#141413]">{post.title}</h3>
+                  {post.repeat_interval !== 'NONE' && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#f0fdfa] px-2 py-0.5 text-[11px] font-medium text-[#0f766e]">
+                      <Repeat className="h-3 w-3" />
+                      {post.repeat_interval}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 line-clamp-1 text-xs text-[#52524e]">{post.global_content}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {post.variants.map((v) => (
+                    <ProviderPill
+                      key={v.id}
+                      provider={v.provider}
+                      label={`@${v.channel_username} · ${v.format}`}
+                    />
+                  ))}
+                  {post.tags.map((t) => (
+                    <span
+                      key={t.id}
+                      className="rounded-full border border-[#e5e4de] px-2 py-0.5 text-[11px] text-[#52524e]"
+                    >
+                      {t.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-[#5c5b56] tabular-nums">
+                <Clock className="h-3.5 w-3.5" />
+                {post.scheduled_at
+                  ? new Date(post.scheduled_at).toLocaleString()
+                  : 'Unscheduled draft'}
+              </div>
+            </div>
+          ))}
+          {filteredPosts.length === 0 && (
+            <div className="rounded-xl border border-dashed border-[#d4d3cb] bg-white p-10 text-center text-sm text-[#5c5b56]">
+              No posts match the current filter. Click <strong>New Post</strong> to schedule one.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Selected Post Detail Drawer */}
+      {selectedPost && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/35"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Post details"
+        >
+          <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <StatusBadge status={selectedPost.status} />
+                  <h3 className="text-sm font-semibold text-[#141413]">{selectedPost.title}</h3>
+                </div>
+                <p className="mt-0.5 text-xs text-[#5c5b56] tabular-nums">
+                  {selectedPost.scheduled_at
+                    ? `Scheduled: ${new Date(selectedPost.scheduled_at).toLocaleString()}`
+                    : 'Draft'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedPost(null)}
+                className="rounded-lg p-1.5 text-[#52524e] hover:bg-[#f2f1ed]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-[#5c5b56]">
+                  Channel Deliveries ({selectedPost.variants.length})
+                </p>
+                <div className="mt-2 space-y-3">
+                  {selectedPost.variants.map((v) => (
+                    <div key={v.id} className="rounded-lg border border-[#e5e4de] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <ProviderPill
+                          provider={v.provider}
+                          label={`@${v.channel_username} · ${v.format}`}
+                        />
+                        <StatusBadge status={v.status} />
+                      </div>
+                      <p className="mt-2 whitespace-pre-wrap text-xs text-[#141413]">
+                        {v.items.map((item) => item.text).join('\n\n')}
+                      </p>
+                      {v.first_comment && (
+                        <p className="mt-2 rounded bg-[#f8f8f6] px-2 py-1 text-[11px] text-[#52524e]">
+                          <strong>First comment:</strong> {v.first_comment}
+                        </p>
+                      )}
+                      {v.external_url && (
+                        <a
+                          href={v.external_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#0f766e] hover:underline"
+                        >
+                          View live post <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {v.last_error && (
+                        <p className="mt-2 rounded bg-red-50 px-2 py-1 text-[11px] text-red-700">
+                          {v.last_error}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#e5e4de] px-5 py-3.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => runPostAction(selectedPost.id, 'delete')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete
+              </button>
+              <div className="flex items-center gap-2">
+                {selectedPost.status === 'IN_REVIEW' && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => runPostAction(selectedPost.id, 'approve')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#141413] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2a2a28]"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Approve &amp; Queue
+                  </button>
+                )}
+                {selectedPost.status !== 'PUBLISHED' && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => runPostAction(selectedPost.id, 'publish_now')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0d5e58]"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    Publish Now
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

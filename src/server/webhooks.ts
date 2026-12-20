@@ -1,0 +1,75 @@
+import type { DbClient } from './db';
+import { decryptSecret, randomId, signWebhookPayload } from './crypto';
+
+export async function dispatchWorkspaceWebhooks(
+  db: DbClient,
+  workspaceId: string,
+  event: string,
+  payload: Record<string, unknown>
+): Promise<number> {
+  const res = await db.query<{
+    id: string;
+    url: string;
+    secret_enc: string;
+    events: string[];
+  }>(
+    `SELECT id, url, secret_enc, events
+     FROM webhooks
+     WHERE workspace_id = $1 AND enabled = TRUE`,
+    [workspaceId]
+  );
+
+  let sent = 0;
+  for (const hook of res.rows) {
+    const subscribed = Array.isArray(hook.events) ? hook.events : [];
+    if (!subscribed.includes(event) && !subscribed.includes('*')) continue;
+
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const envelope = { event, workspaceId, timestamp, data: payload };
+    const rawBody = JSON.stringify(envelope);
+    let signature = '';
+    try {
+      const secret = decryptSecret(hook.secret_enc);
+      signature = signWebhookPayload(secret, timestamp, rawBody);
+    } catch {
+      continue;
+    }
+
+    let status: number | null = null;
+    let bodyText = '';
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const response = await fetch(hook.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Ownvero-Event': event,
+          'X-Ownvero-Timestamp': timestamp,
+          'X-Ownvero-Signature': signature,
+        },
+        body: rawBody,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      status = response.status;
+      bodyText = (await response.text()).slice(0, 500);
+    } catch (err) {
+      status = 0;
+      bodyText = err instanceof Error ? err.message.slice(0, 500) : 'Network failure';
+    }
+
+    await db.query(
+      `INSERT INTO webhook_deliveries (id, webhook_id, workspace_id, event, payload, response_status, response_body)
+       VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)`,
+      [randomId('whd'), hook.id, workspaceId, event, rawBody, status, bodyText]
+    );
+    await db.query(
+      `UPDATE webhooks SET last_status = $1, last_triggered_at = NOW() WHERE id = $2`,
+      [status, hook.id]
+    );
+    sent++;
+  }
+
+  return sent;
+}

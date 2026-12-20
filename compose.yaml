@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ownvero}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ownvero_dev_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-ownvero_social}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build: .
+    command: ["npm", "run", "migrate"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
+      NODE_ENV: production
+    volumes:
+      - media_data:/app/.data/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build: .
+    command: ["npm", "run", "worker"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
+      NODE_ENV: production
+    volumes:
+      - media_data:/app/.data/media
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pg_data:
+  media_data:

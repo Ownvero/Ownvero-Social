@@ -1,0 +1,243 @@
+import { fetchJsonOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type SocialProviderAdapter } from './types';
+
+const IG_SCOPES = [
+  'instagram_business_basic',
+  'instagram_business_content_publish',
+  'instagram_business_manage_comments',
+  'instagram_business_manage_insights',
+];
+
+function getConfig() {
+  return {
+    appId: process.env.INSTAGRAM_STANDALONE_APP_ID?.trim() || '',
+    appSecret: process.env.INSTAGRAM_STANDALONE_APP_SECRET?.trim() || '',
+  };
+}
+
+async function pollInstagramContainer(
+  containerId: string,
+  accessToken: string,
+  baseUrl = 'https://graph.instagram.com/v22.0'
+): Promise<void> {
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const status = await fetchJsonOrThrow<{ status_code?: string; status?: string }>(
+      `${baseUrl}/${encodeURIComponent(containerId)}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (status.status_code === 'FINISHED' || status.status_code === 'PUBLISHED') return;
+    if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
+      throw new Error(`Instagram media processing failed (${status.status_code}): ${status.status ?? 'unknown'}`);
+    }
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  throw new Error('Timed out waiting for Instagram media container processing.');
+}
+
+/**
+ * Instagram API with Instagram Login ("Standalone"):
+ * End users log straight into Instagram with zero Facebook Page required.
+ * Requires a Creator or Business (Professional) Instagram account.
+ */
+export const instagramStandaloneAdapter: SocialProviderAdapter = {
+  id: 'instagram-standalone',
+
+  isConfigured() {
+    const { appId, appSecret } = getConfig();
+    return Boolean(appId && appSecret);
+  },
+
+  getMissingEnvVars() {
+    const { appId, appSecret } = getConfig();
+    const missing: string[] = [];
+    if (!appId) missing.push('INSTAGRAM_STANDALONE_APP_ID');
+    if (!appSecret) missing.push('INSTAGRAM_STANDALONE_APP_SECRET');
+    return missing;
+  },
+
+  getRedirectUri(origin: string) {
+    return `${origin}/api/v1/oauth/instagram-standalone/callback`;
+  },
+
+  buildAuthUrl({ origin, state }: OAuthStartParams) {
+    const { appId } = getConfig();
+    const url = new URL('https://www.instagram.com/oauth/authorize');
+    url.searchParams.set('enable_fb_login', '0');
+    url.searchParams.set('force_authentication', '1');
+    url.searchParams.set('client_id', appId);
+    url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
+    url.searchParams.set('response_type', 'code');
+    url.searchParams.set('scope', IG_SCOPES.join(','));
+    url.searchParams.set('state', state);
+    return url.toString();
+  },
+
+  async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
+    const { appId, appSecret } = getConfig();
+    // 1. Exchange authorization code for short-lived token
+    const form = new URLSearchParams({
+      client_id: appId,
+      client_secret: appSecret,
+      grant_type: 'authorization_code',
+      redirect_uri: this.getRedirectUri(origin),
+      code,
+    });
+    const shortLived = await fetchJsonOrThrow<{
+      access_token: string;
+      user_id: string | number;
+      permissions?: string[];
+    }>('https://api.instagram.com/oauth/access_token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+    });
+
+    // 2. Upgrade to 60-day long-lived token
+    const longUrl = new URL('https://graph.instagram.com/access_token');
+    longUrl.searchParams.set('grant_type', 'ig_exchange_token');
+    longUrl.searchParams.set('client_secret', appSecret);
+    longUrl.searchParams.set('access_token', shortLived.access_token);
+    const longLived = await fetchJsonOrThrow<{
+      access_token: string;
+      token_type?: string;
+      expires_in?: number;
+    }>(longUrl.toString());
+
+    // 3. Fetch connected Instagram professional profile
+    const me = await fetchJsonOrThrow<{
+      id: string;
+      user_id?: string;
+      username: string;
+      name?: string;
+      profile_picture_url?: string;
+      account_type?: string;
+    }>(
+      `https://graph.instagram.com/v22.0/me?fields=id,user_id,username,name,profile_picture_url,account_type&access_token=${encodeURIComponent(longLived.access_token)}`
+    );
+
+    const accountId = String(me.user_id || me.id || shortLived.user_id);
+    return {
+      externalAccountId: accountId,
+      username: me.username,
+      displayName: me.name || `@${me.username}`,
+      avatarUrl: me.profile_picture_url,
+      profileUrl: `https://instagram.com/${me.username}`,
+      accessToken: longLived.access_token,
+      refreshToken: longLived.access_token,
+      expiresInSeconds: longLived.expires_in ?? 60 * 86400,
+      scopes: shortLived.permissions ?? IG_SCOPES,
+      metadata: { accountType: me.account_type ?? 'BUSINESS', loginFlow: 'standalone' },
+    };
+  },
+
+  async refreshToken(_refreshToken: string, currentAccessToken: string) {
+    const url = new URL('https://graph.instagram.com/refresh_access_token');
+    url.searchParams.set('grant_type', 'ig_refresh_token');
+    url.searchParams.set('access_token', currentAccessToken);
+    const refreshed = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
+    return {
+      accessToken: refreshed.access_token,
+      refreshToken: refreshed.access_token,
+      expiresInSeconds: refreshed.expires_in ?? 60 * 86400,
+    };
+  },
+
+  async publish(input: PublishRequest): Promise<PublishResult> {
+    const base = 'https://graph.instagram.com/v22.0';
+    const slide = input.items[0];
+    if (!slide) throw new Error('Instagram post requires content.');
+    const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
+    if (!media.length) {
+      throw new Error('Instagram requires at least one image or video asset.');
+    }
+
+    let creationId: string;
+
+    if (media.length > 1 || input.format === 'CAROUSEL') {
+      const childIds: string[] = [];
+      for (const m of media.slice(0, 10)) {
+        const body: Record<string, string> = {
+          is_carousel_item: 'true',
+          access_token: input.accessToken,
+        };
+        if (m.kind === 'video') {
+          body.media_type = 'VIDEO';
+          body.video_url = m.publicUrl;
+        } else {
+          body.image_url = m.publicUrl;
+        }
+        const child = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (m.kind === 'video') await pollInstagramContainer(child.id, input.accessToken, base);
+        childIds.push(child.id);
+      }
+      const parent = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          media_type: 'CAROUSEL',
+          children: childIds.join(','),
+          caption: slide.text,
+          access_token: input.accessToken,
+        }),
+      });
+      creationId = parent.id;
+    } else {
+      const single = media[0]!;
+      const body: Record<string, unknown> = {
+        caption: slide.text,
+        access_token: input.accessToken,
+      };
+      if (input.format === 'STORY') {
+        body.media_type = 'STORIES';
+        if (single.kind === 'video') body.video_url = single.publicUrl;
+        else body.image_url = single.publicUrl;
+      } else if (single.kind === 'video' || input.format === 'REEL') {
+        body.media_type = 'REELS';
+        body.video_url = single.publicUrl;
+        if (input.settings.shareToFeed !== false) body.share_to_feed = true;
+      } else {
+        body.image_url = single.publicUrl;
+      }
+      const created = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (single.kind === 'video' || input.format === 'REEL') {
+        await pollInstagramContainer(created.id, input.accessToken, base);
+      }
+      creationId = created.id;
+    }
+
+    const published = await fetchJsonOrThrow<{ id: string }>(
+      `${base}/${input.externalAccountId}/media_publish`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ creation_id: creationId, access_token: input.accessToken }),
+      }
+    );
+
+    let firstCommentExternalId: string | undefined;
+    if (input.firstComment?.trim() && input.format !== 'STORY') {
+      const comment = await fetchJsonOrThrow<{ id: string }>(`${base}/${published.id}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: input.firstComment.trim(), access_token: input.accessToken }),
+      });
+      firstCommentExternalId = comment.id;
+    }
+
+    const permalinkRes = await fetchJsonOrThrow<{ permalink?: string }>(
+      `${base}/${published.id}?fields=permalink&access_token=${encodeURIComponent(input.accessToken)}`
+    ).catch(() => ({ permalink: undefined }));
+
+    return {
+      externalPostId: published.id,
+      externalUrl: permalinkRes.permalink || `https://instagram.com/${input.username}`,
+      firstCommentExternalId,
+    };
+  },
+};
