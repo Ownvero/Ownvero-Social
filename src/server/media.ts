@@ -14,7 +14,7 @@ const ALLOWED_MIME_TYPES: Record<string, { ext: string; kind: 'image' | 'video' 
   'video/webm': { ext: '.webm', kind: 'video' },
 };
 
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB
 
 export function getLocalMediaDir(): string {
   const dir = path.resolve(process.cwd(), '.data', 'media');

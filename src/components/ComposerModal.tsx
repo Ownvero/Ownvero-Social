@@ -1,18 +1,20 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CalendarClock,
   Check,
   Clock,
   FileText,
+  Film,
   ImagePlus,
   MessageSquarePlus,
   Plus,
   Repeat,
   Send,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +31,7 @@ interface ComposerModalProps {
   open: boolean;
   onClose: () => void;
   onSaved: () => void;
+  onMediaUploaded?: () => void;
   channels: SocialChannel[];
   assets: MediaAsset[];
   tags: Array<{ id: string; name: string; color: string }>;
@@ -53,12 +56,16 @@ export function ComposerModal({
   open,
   onClose,
   onSaved,
+  onMediaUploaded,
   channels,
   assets,
   tags,
   signatures,
   prefill,
 }: ComposerModalProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [localUploadedAssets, setLocalUploadedAssets] = useState<MediaAsset[]>([]);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>('global');
   const [title, setTitle] = useState('');
@@ -128,11 +135,23 @@ export function ComposerModal({
     setOverrides(nextOverrides);
   }, [open, prefill, channels]);
 
+  const allAssets = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: MediaAsset[] = [];
+    for (const a of [...localUploadedAssets, ...assets]) {
+      if (!seen.has(a.id)) {
+        seen.add(a.id);
+        combined.push(a);
+      }
+    }
+    return combined;
+  }, [assets, localUploadedAssets]);
+
   const assetMap = useMemo(() => {
     const map: Record<string, MediaAsset> = {};
-    for (const a of assets) map[a.id] = a;
+    for (const a of allAssets) map[a.id] = a;
     return map;
-  }, [assets]);
+  }, [allAssets]);
 
   const selectedChannels = useMemo(
     () => channels.filter((c) => selectedChannelIds.includes(c.id)),
@@ -223,6 +242,40 @@ export function ComposerModal({
     );
   }
 
+  async function handleDirectUpload(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setError(null);
+    setUploadingMedia(true);
+    try {
+      for (const file of Array.from(files)) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('folder', 'Uploads');
+        const res = await fetch('/api/v1/media', { method: 'POST', body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setError(data.error || `Upload failed for ${file.name}`);
+          break;
+        }
+        const uploaded = data.asset as MediaAsset;
+        setLocalUploadedAssets((prev) => [uploaded, ...prev]);
+        updateActiveSlides((prev) =>
+          prev.map((slide, idx) =>
+            idx === 0
+              ? { ...slide, mediaIds: [...slide.mediaIds, uploaded.id] }
+              : slide
+          )
+        );
+      }
+      onMediaUploaded?.();
+    } catch {
+      setError('Upload failed — check file format (MP4, MOV, WebM, JPG, PNG, WebP).');
+    } finally {
+      setUploadingMedia(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }
+
   function insertSignature(content: string) {
     updateActiveSlides((prev) =>
       prev.map((slide, idx) =>
@@ -240,7 +293,7 @@ export function ComposerModal({
   const validationByChannel = selectedChannels.map((ch) => {
     const st = getEffectiveChannelState(ch);
     const kinds: Record<string, 'image' | 'video'> = {};
-    for (const a of assets) kinds[a.id] = a.kind;
+    for (const a of allAssets) kinds[a.id] = a.kind;
     return {
       channel: ch,
       issues: validateVariantContent(ch.provider, st.format, st.items, kinds),
@@ -497,13 +550,26 @@ export function ComposerModal({
                           return (
                             <div
                               key={mid}
-                              className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#f2f1ed]"
+                              className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#141413]"
                             >
-                              <img
-                                src={asset.public_url}
-                                alt={asset.filename}
-                                className="h-full w-full object-cover"
-                              />
+                              {asset.kind === 'video' ? (
+                                <video
+                                  src={asset.public_url}
+                                  muted
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <img
+                                  src={asset.public_url}
+                                  alt={asset.filename}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                              {asset.kind === 'video' && (
+                                <span className="absolute bottom-0.5 left-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                  VIDEO
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => attachAssetToFirstSlide(mid)}
@@ -524,13 +590,30 @@ export function ComposerModal({
 
             {/* Editor Toolbar */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,video/webm,image/jpeg,image/png,image/webp,image/gif"
+                multiple
+                onChange={(e) => handleDirectUpload(e.target.files)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingMedia}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingMedia ? 'Uploading...' : 'Upload Video / Image'}
+              </button>
               <button
                 type="button"
                 onClick={() => setShowMediaPicker((s) => !s)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
               >
                 <ImagePlus className="h-3.5 w-3.5" />
-                Media ({activeSlides[0]?.mediaIds.length ?? 0})
+                Library ({activeSlides[0]?.mediaIds.length ?? 0})
               </button>
               <button
                 type="button"
@@ -573,22 +656,29 @@ export function ComposerModal({
                   Select assets from workspace library
                 </p>
                 <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                  {assets.map((asset) => {
+                  {allAssets.map((asset) => {
                     const picked = activeSlides[0]?.mediaIds.includes(asset.id);
                     return (
                       <button
                         key={asset.id}
                         type="button"
                         onClick={() => attachAssetToFirstSlide(asset.id)}
-                        className={`relative aspect-square overflow-hidden rounded-md border-2 ${
+                        className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
                           picked ? 'border-[#0f766e]' : 'border-transparent'
                         }`}
                       >
-                        <img
-                          src={asset.public_url}
-                          alt={asset.filename}
-                          className="h-full w-full object-cover"
-                        />
+                        {asset.kind === 'video' ? (
+                          <div className="flex h-full w-full flex-col items-center justify-center text-white">
+                            <Film className="h-5 w-5" />
+                            <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
+                          </div>
+                        ) : (
+                          <img
+                            src={asset.public_url}
+                            alt={asset.filename}
+                            className="h-full w-full object-cover"
+                          />
+                        )}
                         {picked && (
                           <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
                             <Check className="h-2.5 w-2.5" />
@@ -718,11 +808,19 @@ export function ComposerModal({
 
                     {slide.mediaIds.length > 0 && assetMap[slide.mediaIds[0]!] && (
                       <div className="aspect-square max-h-64 w-full overflow-hidden bg-[#141413]">
-                        <img
-                          src={assetMap[slide.mediaIds[0]!]!.public_url}
-                          alt="Post preview media"
-                          className="h-full w-full object-cover"
-                        />
+                        {assetMap[slide.mediaIds[0]!]!.kind === 'video' ? (
+                          <video
+                            src={assetMap[slide.mediaIds[0]!]!.public_url}
+                            controls
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <img
+                            src={assetMap[slide.mediaIds[0]!]!.public_url}
+                            alt="Post preview media"
+                            className="h-full w-full object-cover"
+                          />
+                        )}
                       </div>
                     )}
 

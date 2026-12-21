@@ -293,9 +293,16 @@ export const youtubeAdapter: SocialProviderAdapter = {
     const video = media.find((m) => m.kind === 'video');
     if (!video) throw new Error('YouTube upload requires a video asset.');
 
-    const videoRes = await fetch(video.publicUrl);
-    if (!videoRes.ok) throw new Error(`Could not read video media for YouTube upload (${videoRes.status}).`);
-    const videoBytes = Buffer.from(await videoRes.arrayBuffer());
+    const localKeyMatch = video.publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/);
+    const localResolved = localKeyMatch ? resolveLocalMediaFile(localKeyMatch[1]!) : null;
+    let videoBytes: Buffer;
+    if (localResolved) {
+      videoBytes = fs.readFileSync(localResolved.filePath);
+    } else {
+      const videoRes = await fetch(video.publicUrl);
+      if (!videoRes.ok) throw new Error(`Could not read video media for YouTube upload (${videoRes.status}).`);
+      videoBytes = Buffer.from(await videoRes.arrayBuffer());
+    }
 
     const title = ((input.settings.title as string) || slide.text.split('\n')[0] || 'Untitled Video').slice(0, 100);
     const initRes = await fetch(
@@ -327,7 +334,7 @@ export const youtubeAdapter: SocialProviderAdapter = {
     const uploaded = await fetchJsonOrThrow<{ id: string }>(uploadLocation, {
       method: 'PUT',
       headers: { 'Content-Type': video.mimeType },
-      body: videoBytes,
+      body: new Uint8Array(videoBytes),
     });
     return {
       externalPostId: uploaded.id,

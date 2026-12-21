@@ -441,6 +441,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
         open={composerOpen}
         onClose={() => setComposerOpen(false)}
         onSaved={loadWorkspaceData}
+        onMediaUploaded={loadWorkspaceData}
         channels={channels}
         assets={assets}
         tags={settings?.tags ?? []}
