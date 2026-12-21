@@ -115,7 +115,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
       setTab('channels');
       setOauthNotice({
         type: 'success',
-        text: `Connected ${connected}${handle ? ` (@${handle})` : ''} — ready to schedule and publish.`,
+        text: `Connected ${connected}${handle ? ` (@${handle})` : ''}.`,
       });
     } else if (oauthError) {
       setTab('channels');
@@ -133,7 +133,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   }
 
   async function createWorkspace() {
-    const name = window.prompt('New brand / client workspace name:');
+    const name = window.prompt('Workspace name:');
     if (!name || name.trim().length < 2) return;
     await fetch('/api/v1/workspaces', {
       method: 'POST',
@@ -153,77 +153,50 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   const navItems: Array<{ id: StudioTab; label: string; icon: typeof Calendar; badge?: number }> = [
     { id: 'calendar', label: 'Calendar', icon: Calendar },
     { id: 'channels', label: 'Channels', icon: Link2, badge: channels.length },
-    { id: 'media', label: 'Media Library', icon: FolderOpen },
-    { id: 'studio', label: 'Content Studio', icon: Layers },
+    { id: 'media', label: 'Media', icon: FolderOpen },
+    { id: 'studio', label: 'Studio', icon: Layers },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-    { id: 'plugs', label: 'Plugs & Approvals', icon: MessageSquarePlus, badge: pendingApprovals || undefined },
-    { id: 'settings', label: 'Settings & API', icon: Settings },
+    { id: 'plugs', label: 'Automation', icon: MessageSquarePlus, badge: pendingApprovals || undefined },
+    { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const pageTitles: Record<StudioTab, { title: string; subtitle: string }> = {
-    calendar: {
-      title: 'Publishing Calendar',
-      subtitle: 'Schedule, drag to reschedule, approve, and publish across all connected channels.',
-    },
-    channels: {
-      title: 'Connected Social Channels',
-      subtitle: '1-click Instagram Login (no Facebook Page required) plus TikTok, YouTube, X, LinkedIn, Threads, Facebook, and Bluesky.',
-    },
-    media: {
-      title: 'Media Library',
-      subtitle: 'Upload and organize reusable images, carousels, Reels, and Shorts assets.',
-    },
-    studio: {
-      title: 'Content Repurposing Studio',
-      subtitle: 'Turn one brief or script into tailored captions, threads, hooks, and first comments.',
-    },
-    analytics: {
-      title: 'Analytics & Insights',
-      subtitle: 'Track impressions, reach, follower growth, and engagement across every network.',
-    },
-    plugs: {
-      title: 'Auto-Plugs & Team Approvals',
-      subtitle: 'Automate first comments and review scheduled drafts before publication.',
-    },
-    settings: {
-      title: 'Workspace Settings, API & OAuth Console',
-      subtitle: 'Configure SaaS OAuth keys once for 1-click user login, manage API keys, webhooks, and team roles.',
-    },
+  const pageTitles: Record<StudioTab, string> = {
+    calendar: 'Calendar',
+    channels: 'Channels',
+    media: 'Media',
+    studio: 'Studio',
+    analytics: 'Analytics',
+    plugs: 'Automation',
+    settings: 'Settings',
   };
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f8f8f6] text-xs text-[#5c5b56]">
-        Loading Ownvero Social Studio...
+      <div className="flex min-h-screen items-center justify-center bg-[#f8f7f2] text-xs text-[#5c5b56]">
+        Loading...
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen bg-[#f8f8f6] text-[#141413]">
+    <div className="flex min-h-screen bg-[#f8f7f2] text-[#141413]">
       {/* Sidebar */}
-      <aside className="hidden w-60 shrink-0 flex-col border-r border-[#e5e4de] bg-white md:flex">
-        <div className="border-b border-[#e5e4de] p-4">
+      <aside className="hidden w-56 shrink-0 flex-col border-r border-[#e5e4de] bg-white md:flex">
+        <div className="border-b border-[#e5e4de] px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#141413] text-white">
-              <Send className="h-4 w-4" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#141413] text-white">
+              <Send className="h-3.5 w-3.5" />
             </div>
-            <div>
-              <p className="text-sm font-bold leading-tight text-[#141413]">Ownvero Social</p>
-              <p className="text-[11px] text-[#5c5b56]">
-                {session?.demoMode ? 'Demo Workspace' : 'Publishing Cloud'}
-              </p>
-            </div>
+            <span className="text-sm font-bold tracking-tight text-[#141413]">Ownvero</span>
           </div>
 
-          {/* Workspace Switcher */}
           {session?.workspaces && (
             <div className="mt-3 flex items-center gap-1">
               <select
                 aria-label="Active workspace"
                 value={session.workspace?.id ?? ''}
                 onChange={(e) => switchWorkspace(e.target.value)}
-                className="w-full rounded-lg border border-[#e5e4de] bg-[#f8f8f6] px-2 py-1.5 text-xs font-medium text-[#141413]"
+                className="w-full rounded-lg border border-[#e5e4de] bg-[#f8f7f2] px-2 py-1.5 text-xs font-medium text-[#141413]"
               >
                 {session.workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
@@ -234,29 +207,17 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               <button
                 type="button"
                 onClick={createWorkspace}
-                title="Create new workspace"
+                title="New workspace"
                 aria-label="Create new workspace"
-                className="rounded-lg border border-[#e5e4de] p-1.5 text-[#52524e] hover:bg-[#f2f1ed]"
+                className="rounded-lg border border-[#e5e4de] p-1.5 text-[#4a4a46] hover:bg-[#f1f0ea]"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={() => {
-              setComposerPrefill(null);
-              setComposerOpen(true);
-            }}
-            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#0d5e58]"
-          >
-            <Plus className="h-4 w-4" />
-            New Post
-          </button>
         </div>
 
-        <nav className="flex-1 space-y-0.5 p-2.5" aria-label="Studio sections">
+        <nav className="flex-1 space-y-0.5 p-2.5" aria-label="Primary navigation">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -265,10 +226,10 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
                 key={item.id}
                 type="button"
                 onClick={() => setTab(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
                   active
                     ? 'bg-[#141413] text-white'
-                    : 'text-[#52524e] hover:bg-[#f2f1ed] hover:text-[#141413]'
+                    : 'text-[#4a4a46] hover:bg-[#f1f0ea] hover:text-[#141413]'
                 }`}
               >
                 <span className="flex items-center gap-2.5">
@@ -277,8 +238,8 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
                 </span>
                 {item.badge !== undefined && (
                   <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
-                      active ? 'bg-white/20 text-white' : 'bg-[#f2f1ed] text-[#52524e]'
+                    className={`rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${
+                      active ? 'bg-white/20 text-white' : 'bg-[#f1f0ea] text-[#5c5b56]'
                     }`}
                   >
                     {item.badge}
@@ -289,10 +250,10 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
           })}
         </nav>
 
-        <div className="border-t border-[#e5e4de] p-3 text-xs">
-          <div className="flex items-center justify-between">
+        <div className="border-t border-[#e5e4de] px-3.5 py-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="truncate font-semibold text-[#141413]">{session?.user?.name}</p>
+              <p className="truncate font-medium text-[#141413]">{session?.user?.name}</p>
               <p className="truncate text-[11px] text-[#5c5b56]">{session?.user?.email}</p>
             </div>
             <button
@@ -300,19 +261,19 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               onClick={logout}
               title="Sign out"
               aria-label="Sign out"
-              className="rounded-md p-1.5 text-[#5c5b56] hover:bg-[#f2f1ed] hover:text-[#141413]"
+              className="rounded-md p-1.5 text-[#5c5b56] hover:bg-[#f1f0ea] hover:text-[#141413]"
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="mt-2 flex gap-3 text-[10px] text-[#5c5b56]">
-            <Link href="/privacy" className="hover:underline">
+          <div className="mt-2 flex gap-3 text-[11px] text-[#5c5b56]">
+            <Link href="/privacy" className="hover:text-[#141413]">
               Privacy
             </Link>
-            <Link href="/data-deletion" className="hover:underline">
+            <Link href="/data-deletion" className="hover:text-[#141413]">
               Data deletion
             </Link>
-            <Link href="/terms" className="hover:underline">
+            <Link href="/terms" className="hover:text-[#141413]">
               Terms
             </Link>
           </div>
@@ -321,34 +282,20 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e4de] bg-white px-6 py-4">
-          <div>
-            <h1 className="text-lg font-bold text-[#141413]">{pageTitles[tab].title}</h1>
-            <p className="text-xs text-[#5c5b56]">{pageTitles[tab].subtitle}</p>
-          </div>
+        <header className="flex items-center justify-between border-b border-[#e5e4de] bg-white px-6 py-3.5">
+          <h1 className="text-base font-bold text-[#141413]">{pageTitles[tab]}</h1>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setTab('channels')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
-            >
-              <Link2 className="h-3.5 w-3.5 text-[#0f766e]" />
-              Connect Channel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setComposerPrefill(null);
-                setComposerOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0d5e58]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              New Post
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setComposerPrefill(null);
+              setComposerOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#0d5e58]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Post
+          </button>
         </header>
 
         {/* Mobile Tab Strip */}
@@ -359,7 +306,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               type="button"
               onClick={() => setTab(item.id)}
               className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium ${
-                tab === item.id ? 'bg-[#141413] text-white' : 'text-[#52524e]'
+                tab === item.id ? 'bg-[#141413] text-white' : 'text-[#4a4a46]'
               }`}
             >
               {item.label}
@@ -367,8 +314,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
           ))}
         </div>
 
-        {/* Active View */}
-        <main className="mx-auto w-full max-w-7xl flex-1 p-6">
+        <main className="mx-auto w-full max-w-6xl flex-1 p-6">
           {tab === 'calendar' && (
             <CalendarView
               posts={posts}
@@ -436,7 +382,6 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
         </main>
       </div>
 
-      {/* Multi-Channel Post Composer Modal */}
       <ComposerModal
         open={composerOpen}
         onClose={() => setComposerOpen(false)}

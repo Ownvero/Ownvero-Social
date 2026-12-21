@@ -96,7 +96,9 @@ export async function GET(req: NextRequest) {
     const firstFollowers = series.length ? series[0]!.followers : 0;
     const followerDelta = latestFollowers - firstFollowers;
     const engagementRate =
-      totals.impressions > 0 ? Number(((totals.engagements / totals.impressions) * 100).toFixed(2)) : 0;
+      totals.impressions > 0 && totals.engagements <= totals.impressions
+        ? Number(((totals.engagements / totals.impressions) * 100).toFixed(2))
+        : null;
 
     return ok({
       days,

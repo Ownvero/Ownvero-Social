@@ -127,7 +127,7 @@ export interface AnalyticsResponse {
     clicks: number;
     followers: number;
     followerDelta: number;
-    engagementRate: number;
+    engagementRate: number | null;
   };
   series: Array<{
     date: string;

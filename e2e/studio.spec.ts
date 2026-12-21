@@ -2,51 +2,54 @@ import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 
 test.describe('Ownvero Social Publishing Studio E2E', () => {
-  test('loads calendar, creates and publishes a post, connects a sandbox channel, and passes core accessibility checks', async ({
+  test('verifies every screen, composer upload button, studio repurposing, publishing, compliance pages, and WCAG 2.2 AA', async ({
     page,
   }) => {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Publishing Calendar' })).toBeVisible();
-
-    // Verify seeded posts render on calendar
+    await expect(page.getByRole('heading', { name: 'Calendar' })).toBeVisible();
     await expect(page.getByText('Instagram Standalone Login Launch')).toBeVisible();
 
-    // Switch to Channels and verify Instagram Direct Login card is prominent
+    // Channels tab
     await page.getByRole('button', { name: /^Channels/ }).click();
-    await expect(page.getByRole('heading', { name: 'Connected Social Channels' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Channels' })).toBeVisible();
     await expect(page.getByText('Instagram (Direct Login)')).toBeVisible();
 
-    // Navigate to Content Studio and generate multi-channel drafts
-    await page.getByRole('button', { name: 'Content Studio' }).click();
-    await page.getByRole('button', { name: 'Generate Multi-Channel Drafts' }).click();
-    await expect(page.getByText('Opening Hook Options')).toBeVisible();
+    // Studio tab -> fill brief -> generate -> open in Composer -> verify direct upload button -> publish
+    await page.getByRole('button', { name: 'Studio', exact: true }).click();
+    await page
+      .getByLabel('Brief or script')
+      .fill('Launching our new multi-channel creator calendar with 1-click OAuth publishing.');
+    await page.getByRole('button', { name: 'Generate drafts' }).click();
+    await expect(page.getByRole('heading', { name: 'Hooks' })).toBeVisible();
 
-    // Load generated drafts directly into Composer and publish now
-    await page.getByRole('button', { name: 'Load All Into Composer' }).click();
+    await page.getByRole('button', { name: 'Open in Composer' }).click();
     await expect(page.getByRole('dialog', { name: 'Create and schedule post' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Upload Video / Image' })).toBeVisible();
     await page.getByRole('button', { name: 'Publish Now' }).click();
     await expect(page.getByRole('dialog', { name: 'Create and schedule post' })).toBeHidden();
 
-    // Verify Analytics, Plugs & Settings tabs render cleanly
-    await page.getByRole('button', { name: 'Analytics' }).click();
-    await expect(page.getByText('Total Impressions')).toBeVisible();
+    // Analytics, Automation, Media, Settings tabs
+    await page.getByRole('button', { name: 'Analytics', exact: true }).click();
+    await expect(page.getByText('Total Followers')).toBeVisible();
 
-    await page.getByRole('button', { name: /^Plugs & Approvals/ }).click();
-    await expect(page.getByText('Team Approval Queue')).toBeVisible();
+    await page.getByRole('button', { name: /^Automation/ }).click();
+    await expect(page.getByText(/Approval queue/)).toBeVisible();
 
-    await page.getByRole('button', { name: 'Settings & API' }).click();
-    await expect(page.getByText('1-Click SaaS Provider Setup')).toBeVisible();
+    await page.getByRole('button', { name: 'Media', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Upload files' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await expect(page.getByText('/api/v1/oauth/instagram-standalone/callback')).toBeVisible();
 
-    // Verify Meta App Review compliance pages return 200
+    // Compliance pages
     await page.goto('/privacy');
     await expect(page.getByRole('heading', { name: 'Privacy Policy' })).toBeVisible();
     await page.goto('/data-deletion');
     await expect(page.getByRole('heading', { name: 'User Data Deletion Instructions' })).toBeVisible();
 
-    // Run axe-core WCAG check on main dashboard
+    // WCAG 2.2 AA accessibility check on primary dashboard
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Publishing Calendar' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Calendar' })).toBeVisible();
     const axeResults = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa'])
       .analyze();

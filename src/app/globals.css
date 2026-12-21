@@ -1,17 +1,17 @@
 @import "tailwindcss";
 
 :root {
-  --surface-canvas: #f8f8f6;
+  --surface-canvas: #f8f7f2;
   --surface-card: #ffffff;
-  --surface-subtle: #f2f1ed;
+  --surface-subtle: #f1f0ea;
   --ink-primary: #141413;
-  --ink-secondary: #52524e;
+  --ink-secondary: #4a4a46;
   --ink-muted: #5c5b56;
   --border-subtle: #e5e4de;
   --border-strong: #d4d3cb;
   --accent-primary: #0f766e;
   --accent-primary-hover: #0d5e58;
-  --accent-tint: #f0fdfa;
+  --accent-tint: #eef9f7;
   --status-success: #15803d;
   --status-warn: #b45309;
   --status-danger: #b91c1c;
@@ -36,7 +36,7 @@ h2,
 h3,
 h4 {
   font-family: 'Manrope Variable', 'Inter Variable', -apple-system, BlinkMacSystemFont, sans-serif;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
 }
 
 .tabular-nums {

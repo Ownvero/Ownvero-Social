@@ -148,6 +148,11 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
     if (!media.length) {
       throw new Error('Instagram requires at least one image or video asset.');
     }
+    if (media.some((m) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(m.publicUrl))) {
+      throw new Error(
+        'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
+      );
+    }
 
     let creationId: string;
 

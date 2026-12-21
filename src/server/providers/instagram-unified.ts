@@ -126,6 +126,11 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
     if (!media.length) throw new Error('Instagram requires at least one image or video asset.');
 
     const single = media[0]!;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(single.publicUrl)) {
+      throw new Error(
+        'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
+      );
+    }
     const payload: Record<string, unknown> = {
       caption: slide.text,
       access_token: input.accessToken,

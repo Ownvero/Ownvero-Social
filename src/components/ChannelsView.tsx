@@ -8,12 +8,12 @@ import {
   KeyRound,
   Link2,
   Plus,
-  ShieldCheck,
+  RefreshCw,
   Trash2,
 } from 'lucide-react';
-import type { PostingSlot, ProviderId } from '@/shared/contracts';
+import { PROVIDER_CATALOG, type PostingSlot, type ProviderId } from '@/shared/contracts';
 import type { ProviderReadiness, SocialChannel } from './types';
-import { ProviderIcon, StatusBadge } from './ProviderBadge';
+import { ProviderIcon, ProviderPill, StatusBadge } from './ProviderBadge';
 
 interface ChannelsViewProps {
   channels: SocialChannel[];
@@ -42,7 +42,18 @@ export function ChannelsView({
   const [newSlotDay, setNewSlotDay] = useState(1);
   const [newSlotTime, setNewSlotTime] = useState('10:00');
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function syncStats() {
+    setSyncing(true);
+    try {
+      await fetch('/api/v1/analytics/sync', { method: 'POST' });
+      onRefresh();
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   async function connectSandbox(provider: ProviderId) {
     setError(null);
@@ -129,38 +140,36 @@ export function ChannelsView({
         </div>
       )}
 
-      {/* 1-Click OAuth Explainer Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#e5e4de] bg-white p-5">
-        <div className="max-w-2xl">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#f0fdfa] px-2.5 py-0.5 text-[11px] font-semibold text-[#0f766e]">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            1-Click SaaS OAuth Hub
-          </div>
-          <h2 className="mt-2 text-base font-semibold text-[#141413]">
-            Connect Instagram directly — no Facebook Page or customer API keys required
-          </h2>
-          <p className="mt-1 text-xs leading-relaxed text-[#52524e]">
-            Configure your platform OAuth keys once in the server environment and every workspace
-            user connects Instagram, TikTok, YouTube, X, LinkedIn, Threads, and Facebook in one
-            click. All tokens are encrypted at rest with AES-256-GCM and refreshed automatically.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenOperatorSetup}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-[#f8f8f6] px-3.5 py-2 text-xs font-medium text-[#141413] hover:bg-[#f2f1ed]"
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          Operator OAuth Setup
-        </button>
-      </div>
-
       {/* Connected Accounts */}
       <section>
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-[#5c5b56]">
-          Connected Accounts ({channels.length})
-        </h3>
-        <div className="mt-2.5 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-[#141413]">
+            Connected ({channels.length})
+          </h2>
+          <div className="flex items-center gap-2">
+            {channels.some((c) => c.connection_mode === 'live') && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={syncStats}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f1f0ea]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Syncing...' : 'Sync stats'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenOperatorSetup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#4a4a46] hover:bg-[#f1f0ea] hover:text-[#141413]"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              OAuth keys
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {channels.map((ch) => {
             const slots = Array.isArray(ch.posting_slots) ? ch.posting_slots : [];
             const isEditing = editingSlotsId === ch.id;
@@ -169,30 +178,38 @@ export function ChannelsView({
                 key={ch.id}
                 className="rounded-xl border border-[#e5e4de] bg-white p-4 transition hover:border-[#d4d3cb]"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#141413] text-white">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#141413] text-white">
                       <ProviderIcon provider={ch.provider} className="h-4 w-4" />
                     </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-semibold text-[#141413]">{ch.display_name}</p>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="truncate text-sm font-semibold text-[#141413]">
+                          @{ch.username}
+                        </p>
                         <StatusBadge status={ch.status} />
                       </div>
-                      <p className="text-xs text-[#5c5b56]">
-                        @{ch.username} · {ch.provider} ·{' '}
-                        <span className="uppercase">{ch.connection_mode}</span>
-                      </p>
+                      <div className="mt-0.5 flex items-center gap-1.5">
+                        <ProviderPill
+                          provider={ch.provider}
+                          label={PROVIDER_CATALOG[ch.provider].shortName}
+                          size="xs"
+                        />
+                        <span className="text-[11px] text-[#5c5b56]">
+                          {ch.connection_mode === 'live' ? 'Live' : 'Sandbox'}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-0.5">
                     {ch.profile_url && (
                       <a
                         href={ch.profile_url}
                         target="_blank"
                         rel="noreferrer"
                         aria-label={`Open ${ch.display_name}`}
-                        className="rounded-md p-1.5 text-[#5c5b56] hover:bg-[#f2f1ed] hover:text-[#141413]"
+                        className="rounded-md p-1.5 text-[#5c5b56] hover:bg-[#f1f0ea] hover:text-[#141413]"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
@@ -208,26 +225,25 @@ export function ChannelsView({
                   </div>
                 </div>
 
-                {/* Posting Time Slots */}
-                <div className="mt-3 border-t border-[#f2f1ed] pt-3">
+                <div className="mt-3 border-t border-[#f1f0ea] pt-3">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#52524e]">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#5c5b56]">
                       <Clock className="h-3 w-3" />
-                      Queue Slots ({slots.length}/wk)
+                      Queue slots ({slots.length}/wk)
                     </span>
                     <button
                       type="button"
                       onClick={() => setEditingSlotsId(isEditing ? null : ch.id)}
                       className="text-[11px] font-medium text-[#0f766e] hover:underline"
                     >
-                      {isEditing ? 'Done' : 'Edit schedule'}
+                      {isEditing ? 'Done' : 'Edit'}
                     </button>
                   </div>
-                  <div className="mt-2 flex flex-wrap gap-1.5">
+                  <div className="mt-2 flex flex-wrap gap-1">
                     {slots.map((slot, idx) => (
                       <span
                         key={`${slot.day}-${slot.time}-${idx}`}
-                        className="inline-flex items-center gap-1 rounded-md border border-[#e5e4de] bg-[#f8f8f6] px-2 py-0.5 text-[11px] text-[#141413] tabular-nums"
+                        className="inline-flex items-center gap-1 rounded-md border border-[#e5e4de] bg-[#f8f7f2] px-1.5 py-0.5 text-[11px] text-[#141413] tabular-nums"
                       >
                         {DAY_NAMES[slot.day]} {slot.time}
                         {isEditing && (
@@ -248,7 +264,7 @@ export function ChannelsView({
                     ))}
                   </div>
                   {isEditing && (
-                    <div className="mt-2.5 flex items-center gap-2">
+                    <div className="mt-2.5 flex items-center gap-1.5">
                       <select
                         value={newSlotDay}
                         onChange={(e) => setNewSlotDay(Number(e.target.value))}
@@ -284,17 +300,15 @@ export function ChannelsView({
         </div>
       </section>
 
-      {/* Connect New Channel Catalog */}
+      {/* Add Channel */}
       <section>
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-[#5c5b56]">
-          Add a Social Channel
-        </h3>
+        <h2 className="text-sm font-semibold text-[#141413]">Add channel</h2>
         {error && (
           <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
             {error}
           </div>
         )}
-        <div className="mt-2.5 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {readiness.map((p) => {
             const isOpen = connectingProvider === p.id;
             return (
@@ -302,31 +316,28 @@ export function ChannelsView({
                 key={p.id}
                 className="flex flex-col justify-between rounded-xl border border-[#e5e4de] bg-white p-4"
               >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#e5e4de] bg-[#f8f8f6] text-[#141413]">
-                        <ProviderIcon provider={p.id} className="h-4 w-4" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-semibold text-[#141413]">{p.name}</p>
-                        <span className="text-[11px] font-medium text-[#0f766e]">{p.authBadge}</span>
-                      </div>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#e5e4de] bg-[#f8f7f2] text-[#141413]">
+                      <ProviderIcon provider={p.id} className="h-4 w-4" />
                     </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                        p.configured
-                          ? 'bg-emerald-50 text-emerald-800'
-                          : 'bg-[#f2f1ed] text-[#52524e]'
-                      }`}
-                    >
-                      {p.configured ? 'Live OAuth Ready' : 'Needs Keys'}
-                    </span>
+                    <div>
+                      <p className="text-sm font-semibold text-[#141413]">{p.name}</p>
+                      <span className="text-[11px] text-[#5c5b56]">{p.authBadge}</span>
+                    </div>
                   </div>
-                  <p className="mt-2.5 text-xs leading-relaxed text-[#52524e]">{p.tagline}</p>
+                  <span
+                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                      p.configured
+                        ? 'bg-emerald-50 text-emerald-800'
+                        : 'bg-[#f1f0ea] text-[#5c5b56]'
+                    }`}
+                  >
+                    {p.configured ? 'Ready' : 'Setup needed'}
+                  </span>
                 </div>
 
-                <div className="mt-4 space-y-2 border-t border-[#f2f1ed] pt-3">
+                <div className="mt-4 pt-2">
                   {p.authKind === 'app-password' ? (
                     isOpen ? (
                       <form onSubmit={connectBluesky} className="space-y-2">
@@ -334,7 +345,7 @@ export function ChannelsView({
                           required
                           value={bskyHandle}
                           onChange={(e) => setBskyHandle(e.target.value)}
-                          placeholder="yourname.bsky.social"
+                          placeholder="handle.bsky.social"
                           className="w-full rounded-md border border-[#d4d3cb] px-2.5 py-1.5 text-xs"
                         />
                         <input
@@ -342,7 +353,7 @@ export function ChannelsView({
                           type="password"
                           value={bskyPassword}
                           onChange={(e) => setBskyPassword(e.target.value)}
-                          placeholder="App Password (xxxx-xxxx-xxxx-xxxx)"
+                          placeholder="App password"
                           className="w-full rounded-md border border-[#d4d3cb] px-2.5 py-1.5 text-xs"
                         />
                         <div className="flex gap-2">
@@ -351,7 +362,7 @@ export function ChannelsView({
                             disabled={busy}
                             className="flex-1 rounded-md bg-[#0f766e] py-1.5 text-xs font-medium text-white"
                           >
-                            {busy ? 'Signing in...' : 'Connect Live'}
+                            {busy ? 'Signing in...' : 'Connect'}
                           </button>
                           <button
                             type="button"
@@ -363,16 +374,14 @@ export function ChannelsView({
                         </div>
                       </form>
                     ) : (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setConnectingProvider(p.id)}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
-                        >
-                          <Link2 className="h-3.5 w-3.5" />
-                          Connect Live Bluesky
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setConnectingProvider(p.id)}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                        Connect Bluesky
+                      </button>
                     )
                   ) : p.configured ? (
                     <a
@@ -380,14 +389,14 @@ export function ChannelsView({
                       className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
                     >
                       <Link2 className="h-3.5 w-3.5" />
-                      Connect {p.shortName} (1-Click)
+                      Connect {p.shortName}
                     </a>
                   ) : isOpen ? (
                     <div className="space-y-2">
                       <input
                         value={sandboxHandle}
                         onChange={(e) => setSandboxHandle(e.target.value)}
-                        placeholder={`Handle (e.g. ownvero_${p.shortName.toLowerCase()})`}
+                        placeholder={`@handle`}
                         className="w-full rounded-md border border-[#d4d3cb] px-2.5 py-1.5 text-xs"
                       />
                       <div className="flex gap-2">
@@ -397,7 +406,7 @@ export function ChannelsView({
                           onClick={() => connectSandbox(p.id)}
                           className="flex-1 rounded-md bg-[#141413] py-1.5 text-xs font-medium text-white"
                         >
-                          {busy ? 'Connecting...' : 'Add Sandbox Channel'}
+                          {busy ? 'Adding...' : 'Connect sandbox'}
                         </button>
                         <button
                           type="button"
@@ -410,23 +419,22 @@ export function ChannelsView({
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onOpenOperatorSetup}
+                        className="flex-1 rounded-lg border border-[#e5e4de] px-2.5 py-2 text-xs font-medium text-[#4a4a46] hover:bg-[#f8f7f2]"
+                      >
+                        Configure keys
+                      </button>
                       {demoMode && (
                         <button
                           type="button"
                           onClick={() => setConnectingProvider(p.id)}
-                          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#141413] px-3 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
+                          className="rounded-lg bg-[#141413] px-3 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
                         >
-                          <Plus className="h-3.5 w-3.5" />
-                          Demo Connect
+                          Sandbox
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={onOpenOperatorSetup}
-                        className="rounded-lg border border-[#e5e4de] px-2.5 py-2 text-xs font-medium text-[#52524e] hover:bg-[#f8f8f6]"
-                      >
-                        Setup Live OAuth
-                      </button>
                     </div>
                   )}
                 </div>

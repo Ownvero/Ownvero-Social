@@ -44,6 +44,7 @@ interface ChannelDraftState {
   format: PostFormat;
   items: SlideItem[];
   firstComment: string;
+  privacyStatus?: 'public' | 'unlisted' | 'private';
 }
 
 function defaultLocalDatetime(iso?: string): string {
@@ -66,6 +67,7 @@ export function ComposerModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [localUploadedAssets, setLocalUploadedAssets] = useState<MediaAsset[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [draggingOver, setDraggingOver] = useState(false);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>('global');
   const [title, setTitle] = useState('');
@@ -78,6 +80,7 @@ export function ComposerModal({
   const [repeatInterval, setRepeatInterval] = useState<RepeatInterval>('NONE');
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [showMediaPicker, setShowMediaPicker] = useState(false);
+  const [showChecks, setShowChecks] = useState(false);
   const [busyMode, setBusyMode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -86,6 +89,7 @@ export function ComposerModal({
     setError(null);
     setBusyMode(null);
     setActiveTab('global');
+    setShowChecks(false);
     setTitle(prefill?.title ?? '');
     setScheduledLocal(defaultLocalDatetime(prefill?.scheduledAt));
     setRepeatInterval('NONE');
@@ -114,11 +118,12 @@ export function ComposerModal({
             mediaIds: i === 0 ? initialMedia : [],
           })),
           firstComment: draft.firstComment ?? '',
+          privacyStatus: 'public',
         };
       }
-      setSelectedChannelIds(matchedIds.length ? matchedIds : connected.slice(0, 2).map((c) => c.id));
+      setSelectedChannelIds(matchedIds.length ? matchedIds : connected.slice(0, 6).map((c) => c.id));
     } else {
-      setSelectedChannelIds(connected.slice(0, 2).map((c) => c.id));
+      setSelectedChannelIds(connected.slice(0, 6).map((c) => c.id));
     }
 
     for (const ch of connected) {
@@ -129,6 +134,7 @@ export function ComposerModal({
           format: cap.formats[0] ?? 'POST',
           items: [{ id: 'slide_1', text: initialGlobalText, mediaIds: initialMedia }],
           firstComment: '',
+          privacyStatus: 'public',
         };
       }
     }
@@ -175,6 +181,7 @@ export function ComposerModal({
       format: ov?.format ?? cap.formats[0] ?? 'POST',
       items: globalSlides,
       firstComment: globalFirstComment,
+      privacyStatus: ov?.privacyStatus ?? 'public',
     };
   }
 
@@ -220,10 +227,15 @@ export function ComposerModal({
     setOverrides((prev) => {
       const ch = channels.find((c) => c.id === channelId)!;
       const current = getEffectiveChannelState(ch);
-      return {
-        ...prev,
-        [channelId]: { ...current, format },
-      };
+      return { ...prev, [channelId]: { ...current, format } };
+    });
+  }
+
+  function updateYouTubePrivacy(channelId: string, privacyStatus: 'public' | 'unlisted' | 'private') {
+    setOverrides((prev) => {
+      const ch = channels.find((c) => c.id === channelId)!;
+      const current = getEffectiveChannelState(ch);
+      return { ...prev, [channelId]: { ...current, privacyStatus } };
     });
   }
 
@@ -269,7 +281,7 @@ export function ComposerModal({
       }
       onMediaUploaded?.();
     } catch {
-      setError('Upload failed — check file format (MP4, MOV, WebM, JPG, PNG, WebP).');
+      setError('Upload failed — supported formats: MP4, MOV, WebM, JPG, PNG, WebP.');
     } finally {
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -290,6 +302,12 @@ export function ComposerModal({
   const previewState = previewChannel ? getEffectiveChannelState(previewChannel) : null;
   const previewCap = previewChannel ? PROVIDER_CATALOG[previewChannel.provider] : null;
 
+  const hasDraftInput =
+    globalSlides.some((s) => s.text.trim().length > 0 || s.mediaIds.length > 0) ||
+    Object.values(overrides).some(
+      (o) => o.customized && o.items.some((s) => s.text.trim().length > 0 || s.mediaIds.length > 0)
+    );
+
   const validationByChannel = selectedChannels.map((ch) => {
     const st = getEffectiveChannelState(ch);
     const kinds: Record<string, 'image' | 'video'> = {};
@@ -301,13 +319,16 @@ export function ComposerModal({
   });
 
   const blockingErrors = validationByChannel.flatMap((v) =>
-    v.issues.filter((i) => i.severity === 'error').map((i) => `${v.channel.display_name}: ${i.message}`)
+    v.issues
+      .filter((i) => i.severity === 'error')
+      .map((i) => `${PROVIDER_CATALOG[v.channel.provider].shortName}: ${i.message}`)
   );
 
   async function submit(mode: 'DRAFT' | 'IN_REVIEW' | 'QUEUE' | 'SCHEDULE' | 'PUBLISH_NOW') {
     setError(null);
+    setShowChecks(true);
     if (selectedChannels.length === 0) {
-      setError('Select at least one connected social channel.');
+      setError('Select at least one channel.');
       return;
     }
     if (blockingErrors.length > 0 && mode !== 'DRAFT') {
@@ -324,7 +345,10 @@ export function ComposerModal({
           items: st.items,
           firstComment: st.firstComment.trim() || null,
           firstCommentDelayMinutes: 0,
-          settings: {},
+          settings:
+            ch.provider === 'youtube'
+              ? { title: title.trim() || undefined, privacyStatus: st.privacyStatus ?? 'public' }
+              : {},
         };
       });
 
@@ -346,7 +370,7 @@ export function ComposerModal({
       });
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Failed to save post.');
+        setError(data.error || 'Could not save post.');
         setBusyMode(null);
         return;
       }
@@ -368,25 +392,20 @@ export function ComposerModal({
       <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-3.5">
-          <div>
-            <h2 className="text-base font-semibold text-[#141413]">Create Post</h2>
-            <p className="text-xs text-[#5c5b56]">
-              Write once globally, then override captions, formats, or threads per channel.
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-[#141413]">Create Post</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close composer"
-            className="rounded-lg p-1.5 text-[#52524e] hover:bg-[#f2f1ed]"
+            className="rounded-lg p-1.5 text-[#4a4a46] hover:bg-[#f1f0ea]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Channel Picker Strip */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#e5e4de] bg-[#f8f8f6] px-5 py-2.5">
-          <span className="text-xs font-medium text-[#52524e]">Publish to:</span>
+        {/* Channel Picker */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#e5e4de] bg-[#f8f7f2] px-5 py-2.5">
+          <span className="text-xs font-medium text-[#5c5b56]">Publish to</span>
           {channels.map((ch) => {
             const active = selectedChannelIds.includes(ch.id);
             return (
@@ -396,28 +415,41 @@ export function ComposerModal({
                 onClick={() => toggleChannel(ch.id)}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                   active
-                    ? 'border-[#0f766e] bg-[#f0fdfa] text-[#0f766e]'
-                    : 'border-[#e5e4de] bg-white text-[#52524e] hover:border-[#d4d3cb]'
+                    ? 'border-[#0f766e] bg-[#eef9f7] text-[#0f766e]'
+                    : 'border-[#e5e4de] bg-white text-[#4a4a46] hover:border-[#d4d3cb]'
                 }`}
               >
                 <ProviderIcon provider={ch.provider} className="h-3.5 w-3.5" />
-                <span>@{ch.username}</span>
+                <span>
+                  {PROVIDER_CATALOG[ch.provider].shortName} · @{ch.username}
+                </span>
                 {active && <Check className="h-3 w-3" />}
               </button>
             );
           })}
           {channels.length === 0 && (
-            <span className="text-xs text-amber-700">
-              No channels connected yet — connect Instagram or another channel first.
-            </span>
+            <span className="text-xs text-amber-800">Connect a channel first.</span>
           )}
         </div>
 
         {/* Main 2-column body */}
         <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
           {/* Left: Editor */}
-          <div className="flex flex-col border-b border-[#e5e4de] p-5 lg:col-span-7 lg:border-r lg:border-b-0">
-            {/* Global vs Per-channel tabs */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingOver(true);
+            }}
+            onDragLeave={() => setDraggingOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDraggingOver(false);
+              void handleDirectUpload(e.dataTransfer.files);
+            }}
+            className={`flex flex-col border-b border-[#e5e4de] p-5 transition lg:col-span-7 lg:border-r lg:border-b-0 ${
+              draggingOver ? 'bg-[#eef9f7]/50' : ''
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
               <button
                 type="button"
@@ -425,10 +457,10 @@ export function ComposerModal({
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                   activeTab === 'global'
                     ? 'bg-[#141413] text-white'
-                    : 'bg-[#f2f1ed] text-[#52524e] hover:text-[#141413]'
+                    : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
                 }`}
               >
-                Global Copy
+                All channels
               </button>
               {selectedChannels.map((ch) => {
                 const isCustom = overrides[ch.id]?.customized;
@@ -440,7 +472,7 @@ export function ComposerModal({
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
                       activeTab === ch.id
                         ? 'bg-[#0f766e] text-white'
-                        : 'bg-[#f2f1ed] text-[#52524e] hover:text-[#141413]'
+                        : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
                     }`}
                   >
                     <ProviderIcon provider={ch.provider} className="h-3 w-3" />
@@ -451,11 +483,10 @@ export function ComposerModal({
               })}
             </div>
 
-            {/* Optional format selector when viewing a specific channel */}
             {activeChannel && (
-              <div className="mt-3 flex items-center justify-between rounded-lg bg-[#f8f8f6] px-3 py-2 text-xs">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#f8f7f2] px-3 py-2 text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="font-medium text-[#52524e]">Format:</span>
+                  <span className="font-medium text-[#5c5b56]">Format</span>
                   {PROVIDER_CATALOG[activeChannel.provider].formats.map((fmt) => {
                     const currentFmt = getEffectiveChannelState(activeChannel).format;
                     return (
@@ -466,7 +497,7 @@ export function ComposerModal({
                         className={`rounded px-2 py-0.5 font-medium ${
                           currentFmt === fmt
                             ? 'bg-[#141413] text-white'
-                            : 'bg-white text-[#52524e] border border-[#e5e4de]'
+                            : 'border border-[#e5e4de] bg-white text-[#4a4a46]'
                         }`}
                       >
                         {fmt}
@@ -474,38 +505,36 @@ export function ComposerModal({
                     );
                   })}
                 </div>
-                {overrides[activeChannel.id]?.customized && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOverrides((prev) => ({
-                        ...prev,
-                        [activeChannel.id]: {
-                          ...prev[activeChannel.id]!,
-                          customized: false,
-                        },
-                      }))
+                {activeChannel.provider === 'youtube' && (
+                  <select
+                    aria-label="YouTube visibility"
+                    value={getEffectiveChannelState(activeChannel).privacyStatus ?? 'public'}
+                    onChange={(e) =>
+                      updateYouTubePrivacy(
+                        activeChannel.id,
+                        e.target.value as 'public' | 'unlisted' | 'private'
+                      )
                     }
-                    className="text-[#0f766e] hover:underline"
+                    className="rounded border border-[#d4d3cb] bg-white px-2 py-0.5 text-xs"
                   >
-                    Reset to global
-                  </button>
+                    <option value="public">Public</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="private">Private</option>
+                  </select>
                 )}
               </div>
             )}
 
-            {/* Internal Post Title */}
             <div className="mt-3">
               <input
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Campaign or post title (internal calendar label)"
+                placeholder="Title (also used as YouTube video title)"
                 className="w-full rounded-lg border border-[#e5e4de] px-3 py-1.5 text-xs text-[#141413] placeholder:text-[#5c5b56]"
               />
             </div>
 
-            {/* Slides / Thread items */}
             <div className="mt-3 space-y-3">
               {activeSlides.map((slide, idx) => {
                 const limit = previewCap?.maxChars ?? 2200;
@@ -513,7 +542,7 @@ export function ComposerModal({
                 return (
                   <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
                     <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
-                      <span>{activeSlides.length > 1 ? `Post ${idx + 1} of ${activeSlides.length}` : 'Caption'}</span>
+                      <span>{activeSlides.length > 1 ? `Part ${idx + 1} of ${activeSlides.length}` : 'Caption'}</span>
                       <div className="flex items-center gap-2">
                         <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
                           {slide.text.length} / {limit}
@@ -524,7 +553,8 @@ export function ComposerModal({
                             onClick={() =>
                               updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="text-red-600 hover:underline"
+                            aria-label="Remove thread item"
+                            className="text-red-600"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -539,7 +569,7 @@ export function ComposerModal({
                           prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
                         )
                       }
-                      placeholder="Write your caption, hook, or thread..."
+                      placeholder="Write your caption or drop a video anywhere here..."
                       className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
                     />
                     {slide.mediaIds.length > 0 && (
@@ -588,7 +618,6 @@ export function ComposerModal({
               })}
             </div>
 
-            {/* Editor Toolbar */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <input
                 ref={fileInputRef}
@@ -610,7 +639,7 @@ export function ComposerModal({
               <button
                 type="button"
                 onClick={() => setShowMediaPicker((s) => !s)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
               >
                 <ImagePlus className="h-3.5 w-3.5" />
                 Library ({activeSlides[0]?.mediaIds.length ?? 0})
@@ -623,10 +652,10 @@ export function ComposerModal({
                     { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
                   ])
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Add thread item
+                Thread
               </button>
               {signatures.length > 0 && (
                 <select
@@ -637,9 +666,9 @@ export function ComposerModal({
                     if (sig) insertSignature(sig.content);
                     e.target.value = '';
                   }}
-                  className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#52524e]"
+                  className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#4a4a46]"
                 >
-                  <option value="">Insert signature...</option>
+                  <option value="">Signature...</option>
                   {signatures.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -649,69 +678,68 @@ export function ComposerModal({
               )}
             </div>
 
-            {/* Inline Media Library Picker */}
             {showMediaPicker && (
-              <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-3">
-                <p className="mb-2 text-xs font-medium text-[#52524e]">
-                  Select assets from workspace library
-                </p>
-                <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                  {allAssets.map((asset) => {
-                    const picked = activeSlides[0]?.mediaIds.includes(asset.id);
-                    return (
-                      <button
-                        key={asset.id}
-                        type="button"
-                        onClick={() => attachAssetToFirstSlide(asset.id)}
-                        className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
-                          picked ? 'border-[#0f766e]' : 'border-transparent'
-                        }`}
-                      >
-                        {asset.kind === 'video' ? (
-                          <div className="flex h-full w-full flex-col items-center justify-center text-white">
-                            <Film className="h-5 w-5" />
-                            <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
-                          </div>
-                        ) : (
-                          <img
-                            src={asset.public_url}
-                            alt={asset.filename}
-                            className="h-full w-full object-cover"
-                          />
-                        )}
-                        {picked && (
-                          <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
-                            <Check className="h-2.5 w-2.5" />
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-3">
+                {allAssets.length > 0 ? (
+                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                    {allAssets.map((asset) => {
+                      const picked = activeSlides[0]?.mediaIds.includes(asset.id);
+                      return (
+                        <button
+                          key={asset.id}
+                          type="button"
+                          onClick={() => attachAssetToFirstSlide(asset.id)}
+                          className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
+                            picked ? 'border-[#0f766e]' : 'border-transparent'
+                          }`}
+                        >
+                          {asset.kind === 'video' ? (
+                            <div className="flex h-full w-full flex-col items-center justify-center text-white">
+                              <Film className="h-5 w-5" />
+                              <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
+                            </div>
+                          ) : (
+                            <img
+                              src={asset.public_url}
+                              alt={asset.filename}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                          {picked && (
+                            <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
+                              <Check className="h-2.5 w-2.5" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#5c5b56]">No uploaded files yet.</p>
+                )}
               </div>
             )}
 
-            {/* First Comment / Auto-Plug */}
-            <div className="mt-4 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-3">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[#141413]">
-                <MessageSquarePlus className="h-3.5 w-3.5 text-[#0f766e]" />
-                <span>Auto first comment / plug (optional)</span>
-              </div>
+            <div className="mt-4">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-[#4a4a46]" htmlFor="first-cmt">
+                <MessageSquarePlus className="h-3.5 w-3.5 text-[#5c5b56]" />
+                First comment
+              </label>
               <input
+                id="first-cmt"
                 type="text"
                 value={activeFirstComment}
                 onChange={(e) => updateActiveFirstComment(e.target.value)}
-                placeholder="Drop hashtags, a CTA link, or follow-up comment published right after your post..."
-                className="mt-1.5 w-full rounded-md border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+                placeholder="Optional hashtags or link posted right after publish"
+                className="mt-1 w-full rounded-lg border border-[#e5e4de] bg-white px-3 py-1.5 text-xs text-[#141413]"
               />
             </div>
 
-            {/* Schedule, Repeat & Tags row */}
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="flex items-center gap-1 text-xs font-medium text-[#52524e]" htmlFor="sched-dt">
-                  <CalendarClock className="h-3.5 w-3.5" />
-                  Schedule date &amp; time
+                <label className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]" htmlFor="sched-dt">
+                  <CalendarClock className="h-3.5 w-3.5 text-[#5c5b56]" />
+                  Schedule
                 </label>
                 <input
                   id="sched-dt"
@@ -722,9 +750,9 @@ export function ComposerModal({
                 />
               </div>
               <div>
-                <label className="flex items-center gap-1 text-xs font-medium text-[#52524e]" htmlFor="repeat-sel">
-                  <Repeat className="h-3.5 w-3.5" />
-                  Evergreen repeat
+                <label className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]" htmlFor="repeat-sel">
+                  <Repeat className="h-3.5 w-3.5 text-[#5c5b56]" />
+                  Repeat
                 </label>
                 <select
                   id="repeat-sel"
@@ -732,17 +760,16 @@ export function ComposerModal({
                   onChange={(e) => setRepeatInterval(e.target.value as RepeatInterval)}
                   className="mt-1 w-full rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
                 >
-                  <option value="NONE">Publish once</option>
-                  <option value="WEEKLY">Repeat weekly</option>
-                  <option value="BIWEEKLY">Repeat every 2 weeks</option>
-                  <option value="MONTHLY">Repeat monthly</option>
+                  <option value="NONE">Once</option>
+                  <option value="WEEKLY">Weekly</option>
+                  <option value="BIWEEKLY">Every 2 weeks</option>
+                  <option value="MONTHLY">Monthly</option>
                 </select>
               </div>
             </div>
 
             {tags.length > 0 && (
               <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-[#5c5b56]">Tags:</span>
                 {tags.map((t) => {
                   const active = selectedTagIds.includes(t.id);
                   return (
@@ -755,7 +782,7 @@ export function ComposerModal({
                         )
                       }
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                        active ? 'border-[#141413] bg-[#141413] text-white' : 'border-[#e5e4de] bg-white text-[#52524e]'
+                        active ? 'border-[#141413] bg-[#141413] text-white' : 'border-[#e5e4de] bg-white text-[#4a4a46]'
                       }`}
                     >
                       <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
@@ -767,15 +794,13 @@ export function ComposerModal({
             )}
           </div>
 
-          {/* Right: Live Platform Preview */}
-          <div className="flex flex-col bg-[#f8f8f6] p-5 lg:col-span-5">
+          {/* Right: Live Preview */}
+          <div className="flex flex-col bg-[#f8f7f2] p-5 lg:col-span-5">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-[#52524e]">
-                Live Platform Preview
-              </h3>
+              <h3 className="text-xs font-semibold text-[#4a4a46]">Preview</h3>
               {previewChannel && previewCap && (
                 <span className="text-xs font-medium text-[#141413]">
-                  {previewCap.name} ({previewState?.format})
+                  {previewCap.shortName} · {previewState?.format}
                 </span>
               )}
             </div>
@@ -785,9 +810,9 @@ export function ComposerModal({
                 {previewState.items.map((slide, idx) => (
                   <div
                     key={slide.id}
-                    className="overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-2xs"
+                    className="overflow-hidden rounded-xl border border-[#e5e4de] bg-white"
                   >
-                    <div className="flex items-center gap-2.5 border-b border-[#f2f1ed] px-3.5 py-2.5">
+                    <div className="flex items-center gap-2.5 border-b border-[#f1f0ea] px-3.5 py-2.5">
                       <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#141413] text-xs font-semibold text-white">
                         {previewChannel.username.slice(0, 2).toUpperCase()}
                       </div>
@@ -796,11 +821,11 @@ export function ComposerModal({
                           {previewChannel.display_name}
                         </p>
                         <p className="truncate text-[11px] text-[#5c5b56]">
-                          @{previewChannel.username} · {previewState.format}
+                          @{previewChannel.username}
                         </p>
                       </div>
                       {previewState.items.length > 1 && (
-                        <span className="rounded bg-[#f2f1ed] px-1.5 py-0.5 text-[10px] font-medium text-[#52524e] tabular-nums">
+                        <span className="rounded bg-[#f1f0ea] px-1.5 py-0.5 text-[10px] font-medium text-[#4a4a46] tabular-nums">
                           {idx + 1}/{previewState.items.length}
                         </span>
                       )}
@@ -827,11 +852,11 @@ export function ComposerModal({
                     <div className="px-3.5 py-3">
                       <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#141413]">
                         {slide.text || (
-                          <span className="text-[#5c5b56]">Your caption preview will appear here...</span>
+                          <span className="text-[#5c5b56]">Caption preview...</span>
                         )}
                       </p>
                       {idx === previewState.items.length - 1 && previewState.firstComment.trim() && (
-                        <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] px-2.5 py-2 text-[11px] text-[#52524e]">
+                        <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] px-2.5 py-2 text-[11px] text-[#4a4a46]">
                           <span className="font-semibold text-[#141413]">First comment: </span>
                           {previewState.firstComment}
                         </div>
@@ -840,34 +865,35 @@ export function ComposerModal({
                   </div>
                 ))}
 
-                {/* Live Validation Diagnostics */}
-                {validationByChannel.some((v) => v.issues.length > 0) && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      <span>Platform Checks</span>
+                {(showChecks || hasDraftInput) &&
+                  validationByChannel.some((v) => v.issues.length > 0) && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        <span>Checks</span>
+                      </div>
+                      <ul className="mt-1.5 space-y-1">
+                        {validationByChannel.flatMap((v) =>
+                          v.issues.map((issue, i) => (
+                            <li key={`${v.channel.id}-${i}`} className="text-[11px]">
+                              <strong>{PROVIDER_CATALOG[v.channel.provider].shortName}:</strong>{' '}
+                              {issue.message}
+                            </li>
+                          ))
+                        )}
+                      </ul>
                     </div>
-                    <ul className="mt-1.5 space-y-1">
-                      {validationByChannel.flatMap((v) =>
-                        v.issues.map((issue, i) => (
-                          <li key={`${v.channel.id}-${i}`} className="text-[11px]">
-                            <strong>{v.channel.display_name}:</strong> {issue.message}
-                          </li>
-                        ))
-                      )}
-                    </ul>
-                  </div>
-                )}
+                  )}
               </div>
             ) : (
-              <div className="mt-8 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">
-                Select at least one channel above to preview how your post renders.
+              <div className="mt-6 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">
+                Select a channel to preview.
               </div>
             )}
           </div>
         </div>
 
-        {/* Footer Actions */}
+        {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e5e4de] bg-white px-5 py-3">
           <div className="text-xs text-red-700">{error}</div>
           <div className="flex flex-wrap items-center gap-2">
@@ -875,7 +901,7 @@ export function ComposerModal({
               type="button"
               disabled={busyMode !== null}
               onClick={() => submit('DRAFT')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
             >
               <FileText className="h-3.5 w-3.5" />
               Save Draft
@@ -884,15 +910,15 @@ export function ComposerModal({
               type="button"
               disabled={busyMode !== null}
               onClick={() => submit('IN_REVIEW')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f8f6]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
             >
-              Submit for Approval
+              Send for Review
             </button>
             <button
               type="button"
               disabled={busyMode !== null}
               onClick={() => submit('QUEUE')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#f0fdfa] px-3 py-2 text-xs font-medium text-[#0f766e] hover:bg-teal-100"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#eef9f7] px-3 py-2 text-xs font-medium text-[#0f766e] hover:bg-teal-100"
             >
               <Clock className="h-3.5 w-3.5" />
               Add to Queue

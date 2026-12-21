@@ -28,7 +28,6 @@ export function SettingsView({
   const [subTab, setSubTab] = useState<'operator' | 'workspace' | 'api' | 'team'>(initialSubTab);
   const [copied, setCopied] = useState<string | null>(null);
 
-  // Forms
   const [tagName, setTagName] = useState('');
   const [tagColor, setTagColor] = useState('#0F766E');
   const [sigName, setSigName] = useState('');
@@ -59,9 +58,7 @@ export function SettingsView({
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (res.ok) {
-      onRefresh();
-    }
+    if (res.ok) onRefresh();
     return data;
   }
 
@@ -74,13 +71,12 @@ export function SettingsView({
 
   return (
     <div className="space-y-5">
-      {/* Sub-navigation */}
-      <div className="flex flex-wrap gap-1.5 rounded-xl border border-[#e5e4de] bg-white p-2 text-xs font-medium">
+      <div className="flex flex-wrap gap-1.5 text-xs font-medium">
         {[
-          { id: 'operator', label: 'SaaS OAuth & Meta Setup', icon: ShieldCheck },
-          { id: 'api', label: 'Public REST API & Webhooks', icon: KeyRound },
-          { id: 'workspace', label: 'Tags, Signatures & Approvals', icon: Tag },
-          { id: 'team', label: 'Team & Invites', icon: Users },
+          { id: 'operator', label: 'OAuth providers', icon: ShieldCheck },
+          { id: 'api', label: 'API & Webhooks', icon: KeyRound },
+          { id: 'workspace', label: 'Tags & Signatures', icon: Tag },
+          { id: 'team', label: 'Team', icon: Users },
         ].map((tab) => {
           const Icon = tab.icon;
           return (
@@ -91,7 +87,7 @@ export function SettingsView({
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 transition ${
                 subTab === tab.id
                   ? 'bg-[#141413] text-white'
-                  : 'text-[#52524e] hover:bg-[#f8f8f6] hover:text-[#141413]'
+                  : 'border border-[#e5e4de] bg-white text-[#4a4a46] hover:text-[#141413]'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -101,120 +97,96 @@ export function SettingsView({
         })}
       </div>
 
-      {/* 1. SaaS Operator OAuth Readiness */}
       {subTab === 'operator' && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
-            <h2 className="text-sm font-semibold text-[#141413]">
-              1-Click SaaS Provider Setup (Configure Once on Your Server)
-            </h2>
-            <p className="mt-1 text-xs leading-relaxed text-[#52524e]">
-              Once you set these environment variables on your hosted Ownvero server and register
-              the exact Redirect URIs below, <strong>every end user logs straight into Instagram</strong>{' '}
-              (and TikTok, YouTube, X, LinkedIn, Threads, Facebook) with zero keys on their end.
-            </p>
-
-            {/* Meta App Review Required Compliance URLs */}
-            <div className="mt-4 grid grid-cols-1 gap-2.5 rounded-lg border border-[#e5e4de] bg-[#f8f8f6] p-3.5 md:grid-cols-3">
-              {[
-                { label: 'Privacy Policy URL (Meta Required)', value: settings.complianceUrls.privacy },
-                {
-                  label: 'Data Deletion URL (Meta Required)',
-                  value: settings.complianceUrls.dataDeletion,
-                },
-                { label: 'Terms of Service URL', value: settings.complianceUrls.terms },
-              ].map((item) => (
-                <div key={item.label} className="rounded-md bg-white p-2.5 border border-[#e5e4de]">
-                  <p className="text-[11px] font-medium text-[#5c5b56]">{item.label}</p>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <code className="truncate text-[11px] text-[#141413]">{item.value}</code>
-                    <button
-                      type="button"
-                      onClick={() => copyText(item.label, item.value)}
-                      className="shrink-0 text-[#52524e] hover:text-[#141413]"
-                    >
-                      {copied === item.label ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-700" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  </div>
+        <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+            {[
+              { label: 'Privacy Policy', value: settings.complianceUrls.privacy },
+              { label: 'Data Deletion', value: settings.complianceUrls.dataDeletion },
+              { label: 'Terms of Service', value: settings.complianceUrls.terms },
+            ].map((item) => (
+              <div key={item.label} className="rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-3">
+                <p className="text-[11px] font-medium text-[#5c5b56]">{item.label}</p>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  <code className="truncate text-[11px] text-[#141413]">{item.value}</code>
+                  <button
+                    type="button"
+                    onClick={() => copyText(item.label, item.value)}
+                    aria-label={`Copy ${item.label} URL`}
+                    className="shrink-0 text-[#4a4a46] hover:text-[#141413]"
+                  >
+                    {copied === item.label ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-700" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </div>
-              ))}
-            </div>
+              </div>
+            ))}
+          </div>
 
-            {/* Provider Matrix */}
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[#e5e4de] text-[#5c5b56]">
-                  <tr>
-                    <th className="py-2 pr-4 font-medium">Provider</th>
-                    <th className="py-2 pr-4 font-medium">Status</th>
-                    <th className="py-2 pr-4 font-medium">Required Env Vars</th>
-                    <th className="py-2 font-medium">Exact OAuth Redirect URI</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#f2f1ed]">
-                  {settings.providerReadiness.map((p) => (
-                    <tr key={p.id}>
-                      <td className="py-3 pr-4">
-                        <p className="font-semibold text-[#141413]">{p.name}</p>
-                        <p className="text-[11px] text-[#5c5b56]">{p.docsSetupSummary}</p>
-                      </td>
-                      <td className="py-3 pr-4">
-                        <span
-                          className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            p.configured
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : 'bg-amber-50 text-amber-800'
-                          }`}
+          <div className="mt-5 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-[#e5e4de] text-[#5c5b56]">
+                <tr>
+                  <th className="py-2 pr-4 font-medium">Provider</th>
+                  <th className="py-2 pr-4 font-medium">Status</th>
+                  <th className="py-2 pr-4 font-medium">Env vars</th>
+                  <th className="py-2 font-medium">Redirect URI</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f1f0ea]">
+                {settings.providerReadiness.map((p) => (
+                  <tr key={p.id}>
+                    <td className="py-3 pr-4 font-semibold text-[#141413] whitespace-nowrap">
+                      {p.name}
+                    </td>
+                    <td className="py-3 pr-4">
+                      <span
+                        className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          p.configured
+                            ? 'bg-emerald-50 text-emerald-800'
+                            : 'bg-[#f1f0ea] text-[#5c5b56]'
+                        }`}
+                      >
+                        {p.configured ? 'Ready' : 'Not set'}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-4 font-mono text-[11px] text-[#4a4a46]">
+                      {p.missingEnvVars.length === 0 ? 'Configured' : p.missingEnvVars.join(', ')}
+                    </td>
+                    <td className="py-3">
+                      <div className="flex items-center gap-1.5">
+                        <code className="rounded bg-[#f8f7f2] px-2 py-1 text-[11px] text-[#141413]">
+                          {p.redirectUri}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => copyText(p.id, p.redirectUri)}
+                          aria-label={`Copy redirect URI for ${p.name}`}
+                          className="rounded p-1 text-[#4a4a46] hover:bg-[#f1f0ea]"
                         >
-                          {p.configured ? 'Live Ready' : 'Not Configured'}
-                        </span>
-                      </td>
-                      <td className="py-3 pr-4 font-mono text-[11px] text-[#52524e]">
-                        {p.missingEnvVars.length === 0
-                          ? 'Configured'
-                          : p.missingEnvVars.join(', ')}
-                      </td>
-                      <td className="py-3">
-                        <div className="flex items-center gap-1.5">
-                          <code className="rounded bg-[#f8f8f6] px-2 py-1 text-[11px] text-[#141413]">
-                            {p.redirectUri}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => copyText(p.id, p.redirectUri)}
-                            aria-label={`Copy redirect URI for ${p.name}`}
-                            className="rounded p-1 text-[#52524e] hover:bg-[#f2f1ed]"
-                          >
-                            {copied === p.id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-700" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                          {copied === p.id ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-700" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
 
-      {/* 2. Public REST API & Outbound Webhooks */}
       {subTab === 'api' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
-            <h2 className="text-sm font-semibold text-[#141413]">Public REST API Keys</h2>
-            <p className="mt-1 text-xs text-[#52524e]">
-              Schedule posts programmatically via <code>/api/v1/public/posts</code>,{' '}
-              <code>/api/v1/public/channels</code>, and <code>/api/v1/public/media</code>.
-            </p>
+            <h2 className="text-sm font-semibold text-[#141413]">REST API keys</h2>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -222,28 +194,26 @@ export function SettingsView({
                 if (data.key) setRevealedKey(data.key);
                 setKeyName('');
               }}
-              className="mt-4 flex gap-2"
+              className="mt-3 flex gap-2"
             >
               <input
                 required
                 value={keyName}
                 onChange={(e) => setKeyName(e.target.value)}
-                placeholder="Key label (e.g. Zapier / n8n / CLI)"
+                placeholder="Key name (e.g. Zapier, n8n)"
                 className="flex-1 rounded-lg border border-[#d4d3cb] px-2.5 py-1.5 text-xs"
               />
               <button
                 type="submit"
                 className="inline-flex items-center gap-1 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-medium text-white"
               >
-                <Plus className="h-3.5 w-3.5" /> Create Key
+                <Plus className="h-3.5 w-3.5" /> Create
               </button>
             </form>
 
             {revealedKey && (
               <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs">
-                <p className="font-semibold text-emerald-900">
-                  Copy your API key now — it will not be shown again:
-                </p>
+                <p className="font-semibold text-emerald-900">Copy now (shown once):</p>
                 <div className="mt-1.5 flex items-center justify-between gap-2 rounded bg-white px-2.5 py-1.5 font-mono text-[11px]">
                   <span className="truncate">{revealedKey}</span>
                   <button
@@ -270,6 +240,7 @@ export function SettingsView({
                   <button
                     type="button"
                     onClick={() => deleteSetting('api_key', k.id)}
+                    aria-label={`Revoke ${k.name}`}
                     className="rounded p-1 text-[#5c5b56] hover:bg-red-50 hover:text-red-700"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -278,7 +249,7 @@ export function SettingsView({
               ))}
             </div>
 
-            <pre className="mt-4 overflow-x-auto rounded-lg bg-[#141413] p-3 text-[11px] text-[#f8f8f6]">
+            <pre className="mt-4 overflow-x-auto rounded-lg bg-[#141413] p-3 text-[11px] text-[#f8f7f2]">
 {`curl -H "Authorization: Bearer ovp_live_YOUR_KEY" \\
   ${settings.origin}/api/v1/public/channels`}
             </pre>
@@ -287,12 +258,8 @@ export function SettingsView({
           <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
             <div className="flex items-center gap-2">
               <Webhook className="h-4 w-4 text-[#0f766e]" />
-              <h2 className="text-sm font-semibold text-[#141413]">Outbound Webhooks</h2>
+              <h2 className="text-sm font-semibold text-[#141413]">Webhooks</h2>
             </div>
-            <p className="mt-1 text-xs text-[#52524e]">
-              Receive HMAC-SHA256 signed JSON notifications on <code>post.published</code> and{' '}
-              <code>post.failed</code>.
-            </p>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -306,7 +273,7 @@ export function SettingsView({
                 setHookName('');
                 setHookUrl('');
               }}
-              className="mt-4 space-y-2"
+              className="mt-3 space-y-2"
             >
               <input
                 required
@@ -327,7 +294,7 @@ export function SettingsView({
                 type="submit"
                 className="inline-flex items-center gap-1 rounded-lg bg-[#141413] px-3 py-1.5 text-xs font-medium text-white"
               >
-                <Plus className="h-3.5 w-3.5" /> Add Webhook
+                <Plus className="h-3.5 w-3.5" /> Add webhook
               </button>
             </form>
 
@@ -350,6 +317,7 @@ export function SettingsView({
                   <button
                     type="button"
                     onClick={() => deleteSetting('webhook', w.id)}
+                    aria-label={`Delete ${w.name}`}
                     className="rounded p-1 text-[#5c5b56] hover:bg-red-50 hover:text-red-700"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -361,11 +329,10 @@ export function SettingsView({
         </div>
       )}
 
-      {/* 3. Workspace Tags, Signatures & Approval Policy */}
       {subTab === 'workspace' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
           <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
-            <h2 className="text-sm font-semibold text-[#141413]">Campaign Tags</h2>
+            <h2 className="text-sm font-semibold text-[#141413]">Tags</h2>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -416,7 +383,7 @@ export function SettingsView({
           </div>
 
           <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
-            <h2 className="text-sm font-semibold text-[#141413]">Reusable Signatures</h2>
+            <h2 className="text-sm font-semibold text-[#141413]">Signatures</h2>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -438,14 +405,14 @@ export function SettingsView({
                 rows={2}
                 value={sigContent}
                 onChange={(e) => setSigContent(e.target.value)}
-                placeholder="Footer CTA or hashtag block..."
+                placeholder="Footer CTA or hashtags..."
                 className="w-full rounded-lg border border-[#d4d3cb] p-2 text-xs"
               />
               <button
                 type="submit"
                 className="rounded-lg bg-[#141413] px-3 py-1.5 text-xs font-medium text-white"
               >
-                Save Signature
+                Save signature
               </button>
             </form>
             <div className="mt-3 space-y-2">
@@ -456,11 +423,12 @@ export function SettingsView({
                 >
                   <div>
                     <p className="font-semibold text-[#141413]">{s.name}</p>
-                    <p className="mt-0.5 text-[#52524e]">{s.content}</p>
+                    <p className="mt-0.5 text-[#4a4a46]">{s.content}</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => deleteSetting('signature', s.id)}
+                    aria-label={`Delete ${s.name}`}
                     className="p-1 text-[#5c5b56] hover:text-red-600"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -472,10 +440,9 @@ export function SettingsView({
         </div>
       )}
 
-      {/* 4. Team Members & Invites */}
       {subTab === 'team' && (
         <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
-          <h2 className="text-sm font-semibold text-[#141413]">Workspace Team</h2>
+          <h2 className="text-sm font-semibold text-[#141413]">Team members</h2>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -510,24 +477,24 @@ export function SettingsView({
               type="submit"
               className="rounded-lg bg-[#0f766e] px-3.5 py-1.5 text-xs font-medium text-white"
             >
-              Create Invite Link
+              Create invite
             </button>
           </form>
 
           {revealedInviteUrl && (
             <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs">
-              One-use invite URL: <code className="font-mono">{revealedInviteUrl}</code>
+              Invite link: <code className="font-mono">{revealedInviteUrl}</code>
             </div>
           )}
 
-          <div className="mt-4 divide-y divide-[#f2f1ed]">
+          <div className="mt-4 divide-y divide-[#f1f0ea]">
             {settings.members.map((m) => (
               <div key={m.id} className="flex items-center justify-between py-2.5 text-xs">
                 <div>
                   <p className="font-semibold text-[#141413]">{m.name}</p>
                   <p className="text-[#5c5b56]">{m.email}</p>
                 </div>
-                <span className="rounded-full bg-[#f2f1ed] px-2.5 py-0.5 text-[11px] font-medium text-[#141413]">
+                <span className="rounded-full bg-[#f1f0ea] px-2.5 py-0.5 text-[11px] font-medium text-[#141413]">
                   {m.role}
                 </span>
               </div>
