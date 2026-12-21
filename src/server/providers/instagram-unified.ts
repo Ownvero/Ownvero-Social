@@ -1,3 +1,4 @@
+import { publishToInstagram } from './instagram-standalone';
 import { fetchJsonOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type SocialProviderAdapter } from './types';
 
 const META_SCOPES = [
@@ -118,60 +119,5 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
     };
   },
 
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    const base = 'https://graph.facebook.com/v22.0';
-    const slide = input.items[0];
-    if (!slide) throw new Error('Instagram post requires content.');
-    const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
-    if (!media.length) throw new Error('Instagram requires at least one image or video asset.');
-
-    const single = media[0]!;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(single.publicUrl)) {
-      throw new Error(
-        'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
-      );
-    }
-    const payload: Record<string, unknown> = {
-      caption: slide.text,
-      access_token: input.accessToken,
-    };
-    if (single.kind === 'video' || input.format === 'REEL') {
-      payload.media_type = 'REELS';
-      payload.video_url = single.publicUrl;
-      payload.share_to_feed = true;
-    } else if (input.format === 'STORY') {
-      payload.media_type = 'STORIES';
-      payload.image_url = single.publicUrl;
-    } else {
-      payload.image_url = single.publicUrl;
-    }
-
-    const container = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-
-    const published = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media_publish`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ creation_id: container.id, access_token: input.accessToken }),
-    });
-
-    let firstCommentExternalId: string | undefined;
-    if (input.firstComment?.trim() && input.format !== 'STORY') {
-      const comment = await fetchJsonOrThrow<{ id: string }>(`${base}/${published.id}/comments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: input.firstComment.trim(), access_token: input.accessToken }),
-      });
-      firstCommentExternalId = comment.id;
-    }
-
-    return {
-      externalPostId: published.id,
-      externalUrl: `https://instagram.com/${input.username}`,
-      firstCommentExternalId,
-    };
-  },
+  publish: (input: PublishRequest) => publishToInstagram(input, 'https://graph.facebook.com/v22.0'),
 };

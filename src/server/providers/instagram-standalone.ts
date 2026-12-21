@@ -140,109 +140,115 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
     };
   },
 
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    const base = 'https://graph.instagram.com/v22.0';
-    const slide = input.items[0];
-    if (!slide) throw new Error('Instagram post requires content.');
-    const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
-    if (!media.length) {
-      throw new Error('Instagram requires at least one image or video asset.');
-    }
-    if (media.some((m) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(m.publicUrl))) {
-      throw new Error(
-        'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
-      );
-    }
+  publish: (input: PublishRequest) => publishToInstagram(input, 'https://graph.instagram.com/v22.0'),
+};
 
-    let creationId: string;
+/** Shared by both Instagram logins; only the Graph host differs. */
+export async function publishToInstagram(input: PublishRequest, base: string): Promise<PublishResult> {
+  const slide = input.items[0];
+  if (!slide) throw new Error('Instagram post requires content.');
+  const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
+  if (!media.length) {
+    throw new Error('Instagram requires at least one image or video asset.');
+  }
+  if (media.some((m) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(m.publicUrl))) {
+    throw new Error(
+      'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
+    );
+  }
 
-    if (media.length > 1 || input.format === 'CAROUSEL') {
-      const childIds: string[] = [];
-      for (const m of media.slice(0, 10)) {
-        const body: Record<string, string> = {
-          is_carousel_item: 'true',
-          access_token: input.accessToken,
-        };
-        if (m.kind === 'video') {
-          body.media_type = 'VIDEO';
-          body.video_url = m.publicUrl;
-        } else {
-          body.image_url = m.publicUrl;
-        }
-        const child = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        if (m.kind === 'video') await pollInstagramContainer(child.id, input.accessToken, base);
-        childIds.push(child.id);
-      }
-      const parent = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          media_type: 'CAROUSEL',
-          children: childIds.join(','),
-          caption: slide.text,
-          access_token: input.accessToken,
-        }),
-      });
-      creationId = parent.id;
-    } else {
-      const single = media[0]!;
-      const body: Record<string, unknown> = {
-        caption: slide.text,
+  let creationId: string;
+
+  if (media.length > 1 || input.format === 'CAROUSEL') {
+    const childIds: string[] = [];
+    for (const m of media.slice(0, 10)) {
+      const body: Record<string, string> = {
+        is_carousel_item: 'true',
         access_token: input.accessToken,
       };
-      if (input.format === 'STORY') {
-        body.media_type = 'STORIES';
-        if (single.kind === 'video') body.video_url = single.publicUrl;
-        else body.image_url = single.publicUrl;
-      } else if (single.kind === 'video' || input.format === 'REEL') {
-        body.media_type = 'REELS';
-        body.video_url = single.publicUrl;
-        if (input.settings.shareToFeed !== false) body.share_to_feed = true;
+      if (m.kind === 'video') {
+        body.media_type = 'VIDEO';
+        body.video_url = m.publicUrl;
       } else {
-        body.image_url = single.publicUrl;
+        body.image_url = m.publicUrl;
       }
-      const created = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+      const child = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      if (single.kind === 'video' || input.format === 'REEL') {
-        await pollInstagramContainer(created.id, input.accessToken, base);
-      }
-      creationId = created.id;
+      if (m.kind === 'video') await pollInstagramContainer(child.id, input.accessToken, base);
+      childIds.push(child.id);
     }
-
-    const published = await fetchJsonOrThrow<{ id: string }>(
-      `${base}/${input.externalAccountId}/media_publish`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ creation_id: creationId, access_token: input.accessToken }),
-      }
-    );
-
-    let firstCommentExternalId: string | undefined;
-    if (input.firstComment?.trim() && input.format !== 'STORY') {
-      const comment = await fetchJsonOrThrow<{ id: string }>(`${base}/${published.id}/comments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: input.firstComment.trim(), access_token: input.accessToken }),
-      });
-      firstCommentExternalId = comment.id;
-    }
-
-    const permalinkRes = await fetchJsonOrThrow<{ permalink?: string }>(
-      `${base}/${published.id}?fields=permalink&access_token=${encodeURIComponent(input.accessToken)}`
-    ).catch(() => ({ permalink: undefined }));
-
-    return {
-      externalPostId: published.id,
-      externalUrl: permalinkRes.permalink || `https://instagram.com/${input.username}`,
-      firstCommentExternalId,
+    const parent = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        media_type: 'CAROUSEL',
+        children: childIds.join(','),
+        caption: slide.text,
+        access_token: input.accessToken,
+      }),
+    });
+    creationId = parent.id;
+  } else {
+    const single = media[0]!;
+    const body: Record<string, unknown> = {
+      caption: slide.text,
+      access_token: input.accessToken,
     };
-  },
-};
+    if (input.format === 'STORY') {
+      body.media_type = 'STORIES';
+      if (single.kind === 'video') body.video_url = single.publicUrl;
+      else body.image_url = single.publicUrl;
+    } else if (single.kind === 'video' || input.format === 'REEL') {
+      body.media_type = 'REELS';
+      body.video_url = single.publicUrl;
+      if (input.settings.shareToFeed !== false) body.share_to_feed = true;
+    } else {
+      body.image_url = single.publicUrl;
+    }
+    const created = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    creationId = created.id;
+  }
+
+  // Images and carousels can also still be processing; publishing too early is rejected.
+  await pollInstagramContainer(creationId, input.accessToken, base);
+
+  const published = await fetchJsonOrThrow<{ id: string }>(
+    `${base}/${input.externalAccountId}/media_publish`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ creation_id: creationId, access_token: input.accessToken }),
+    }
+  );
+
+  let firstCommentExternalId: string | undefined;
+  if (input.firstComment?.trim() && input.format !== 'STORY') {
+    // The post is already live here. Throwing would make the scheduler retry and publish it twice.
+    const comment = await fetchJsonOrThrow<{ id: string }>(`${base}/${published.id}/comments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: input.firstComment.trim(), access_token: input.accessToken }),
+    }).catch((err: unknown) => {
+      console.error('[instagram] first comment failed:', err instanceof Error ? err.message : err);
+      return undefined;
+    });
+    firstCommentExternalId = comment?.id;
+  }
+
+  const permalinkRes = await fetchJsonOrThrow<{ permalink?: string }>(
+    `${base}/${published.id}?fields=permalink&access_token=${encodeURIComponent(input.accessToken)}`
+  ).catch(() => ({ permalink: undefined }));
+
+  return {
+    externalPostId: published.id,
+    externalUrl: permalinkRes.permalink || `https://instagram.com/${input.username}`,
+    firstCommentExternalId,
+  };
+}
