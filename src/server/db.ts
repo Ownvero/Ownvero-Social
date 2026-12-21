@@ -126,7 +126,11 @@ const globalForDb = globalThis as unknown as {
 };
 
 export function getAppOrigin(): string {
-  return (process.env.APP_ORIGIN || 'http://localhost:3000').replace(/\/+$/, '');
+  return (
+    process.env.APP_ORIGIN?.trim() ||
+    process.env.RENDER_EXTERNAL_URL?.trim() ||
+    'http://localhost:3000'
+  ).replace(/\/+$/, '');
 }
 
 export function isDemoMode(): boolean {

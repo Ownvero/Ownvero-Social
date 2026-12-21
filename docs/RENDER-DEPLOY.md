@@ -1,0 +1,13 @@
+# Deploying Ownvero Social on Render
+
+1. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → select **`Ownvero/SOCIAL-PUBLISHING-PLATFORM`**.
+2. Render reads `render.yaml`, provisions PostgreSQL 16 + the web service + background scheduler + 5 GB media disk, and prompts you for your OAuth keys (`META_APP_ID`, `META_APP_SECRET`, `META_UNIFIED_CONFIG_ID`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`).
+3. Once deployed, copy your live HTTPS URL (e.g. `https://ownvero-social.onrender.com`) and update the 3 redirect URIs:
+   - **Meta (`Bang On Studio` → Unified Login):** `https://YOUR-RENDER-URL/api/v1/oauth/instagram-unified/callback`
+   - **Google Cloud (`AskLibz Social` → Clients):** `https://YOUR-RENDER-URL/api/v1/oauth/youtube/callback`
+   - **TikTok Developers:** `https://YOUR-RENDER-URL/api/v1/oauth/tiktok/callback`
+4. In Meta **App Settings → Basic**, set Privacy Policy to `https://YOUR-RENDER-URL/privacy` and Data Deletion to `https://YOUR-RENDER-URL/data-deletion`.
+5. To allow the general public (not just test users):
+   - **Meta:** Complete Business Verification + request Advanced Access for `instagram_content_publish`.
+   - **Google:** Click **Publish App** in Google Auth Platform → Audience + submit verification for `youtube.upload`.
+   - **TikTok:** Submit the Production app for Login Kit + Content Posting API review.
