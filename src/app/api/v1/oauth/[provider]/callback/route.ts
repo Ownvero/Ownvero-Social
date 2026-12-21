@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { getAppOrigin, getDb } from '@/server/db';
+import { getDb } from '@/server/db';
 import { encryptSecret, randomId } from '@/server/crypto';
 import { recordAuditLog } from '@/server/auth';
 import { getProviderAdapter } from '@/server/providers/registry';
+import { resolveRequestOrigin } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,7 +11,7 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ provider: string }> }
 ) {
-  const origin = getAppOrigin();
+  const origin = resolveRequestOrigin(req);
   const { provider } = await context.params;
   const code = req.nextUrl.searchParams.get('code');
   const state = req.nextUrl.searchParams.get('state');
