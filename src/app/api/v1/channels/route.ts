@@ -23,6 +23,22 @@ const ConnectChannelSchema = z.discriminatedUnion('kind', [
     appPassword: z.string().min(4).max(120),
     serviceUrl: z.string().url().optional(),
   }),
+  z.object({
+    kind: z.literal('direct-token'),
+    provider: z.enum(PROVIDER_IDS),
+    externalAccountId: z.string().min(1).max(120),
+    username: z.string().min(1).max(80),
+    displayName: z.string().min(1).max(120),
+    profileUrl: z.string().url().optional().nullable(),
+    avatarUrl: z.string().url().optional().nullable(),
+    accessToken: z.string().min(1),
+    refreshToken: z.string().optional().nullable(),
+    expiresInSeconds: z.number().int().positive().optional().nullable(),
+    scopes: z.array(z.string()).default([]),
+    status: z.enum(['CONNECTED', 'REFRESH_REQUIRED']).default('CONNECTED'),
+    connectionMode: z.enum(['live', 'sandbox']).default('live'),
+    lastError: z.string().max(400).optional().nullable(),
+  }),
 ]);
 
 export async function GET(req: NextRequest) {
@@ -96,6 +112,67 @@ export async function POST(req: NextRequest) {
         details: { provider: 'bluesky', username: account.username, mode: 'live' },
       });
       return ok({ id, provider: 'bluesky', username: account.username, mode: 'live' }, 201);
+    }
+
+    if (body.kind === 'direct-token') {
+      if (guard.ctx.workspace.role !== 'OWNER' && guard.ctx.workspace.role !== 'ADMIN') {
+        return fail('Only Owners or Admins can import direct channel tokens.', 403);
+      }
+      const id = randomId('ch');
+      const expiresAt = body.expiresInSeconds
+        ? new Date(Date.now() + body.expiresInSeconds * 1000).toISOString()
+        : null;
+      const cleanHandle = body.username.trim().replace(/^@/, '');
+
+      await db.query(
+        `INSERT INTO social_channels (
+           id, workspace_id, provider, external_account_id, username, display_name,
+           avatar_url, profile_url, connection_mode, status,
+           access_token_enc, refresh_token_enc, token_expires_at, scopes, last_error, last_synced_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::timestamptz, $14::jsonb, $15, NOW())
+         ON CONFLICT (workspace_id, provider, external_account_id) DO UPDATE
+         SET username = EXCLUDED.username,
+             display_name = EXCLUDED.display_name,
+             avatar_url = COALESCE(EXCLUDED.avatar_url, social_channels.avatar_url),
+             profile_url = COALESCE(EXCLUDED.profile_url, social_channels.profile_url),
+             connection_mode = EXCLUDED.connection_mode,
+             status = EXCLUDED.status,
+             access_token_enc = EXCLUDED.access_token_enc,
+             refresh_token_enc = COALESCE(EXCLUDED.refresh_token_enc, social_channels.refresh_token_enc),
+             token_expires_at = EXCLUDED.token_expires_at,
+             scopes = EXCLUDED.scopes,
+             last_error = EXCLUDED.last_error,
+             last_synced_at = NOW(),
+             updated_at = NOW()`,
+        [
+          id,
+          guard.ctx.workspace.id,
+          body.provider,
+          body.externalAccountId.trim(),
+          cleanHandle,
+          body.displayName.trim(),
+          body.avatarUrl ?? null,
+          body.profileUrl ?? null,
+          body.connectionMode,
+          body.status,
+          encryptSecret(body.accessToken),
+          body.refreshToken ? encryptSecret(body.refreshToken) : null,
+          expiresAt,
+          JSON.stringify(body.scopes),
+          body.lastError ?? null,
+        ]
+      );
+
+      await recordAuditLog(db, {
+        workspaceId: guard.ctx.workspace.id,
+        actorId: guard.ctx.user.id,
+        action: 'channel.connected',
+        targetType: 'social_channel',
+        targetId: body.externalAccountId,
+        details: { provider: body.provider, username: cleanHandle, mode: body.connectionMode },
+      });
+
+      return ok({ id, provider: body.provider, username: cleanHandle, status: body.status }, 201);
     }
 
     // Sandbox connection for instant local evaluation/testing

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import {
   fetchJsonOrThrow,
   type AuthenticatedAccount,
@@ -7,6 +9,7 @@ import {
   type PublishResult,
   type SocialProviderAdapter,
 } from './types';
+import { resolveLocalMediaFile } from '../media';
 
 function envPair(a: string, b: string) {
   return {
@@ -23,15 +26,20 @@ export const tiktokAdapter: SocialProviderAdapter = {
   isConfigured: () => envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET').missing.length === 0,
   getMissingEnvVars: () => envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET').missing,
   getRedirectUri: (origin) => `${origin}/api/v1/oauth/tiktok/callback`,
-  buildAuthUrl({ origin, state, codeChallenge }: OAuthStartParams) {
+  buildAuthUrl({ origin, state, codeVerifier }: OAuthStartParams) {
     const { id } = envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET');
+    // TikTok Desktop Login Kit v2 expects lowercase hex SHA-256 PKCE code_challenge
+    const hexChallenge = crypto.createHash('sha256').update(codeVerifier).digest('hex');
+    const scopes =
+      process.env.TIKTOK_SCOPES?.trim() ||
+      'user.info.basic,user.info.stats,video.list,video.upload';
     const url = new URL('https://www.tiktok.com/v2/auth/authorize/');
     url.searchParams.set('client_key', id);
-    url.searchParams.set('scope', 'user.info.basic,video.publish,video.upload');
+    url.searchParams.set('scope', scopes);
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
     url.searchParams.set('state', state);
-    url.searchParams.set('code_challenge', codeChallenge);
+    url.searchParams.set('code_challenge', hexChallenge);
     url.searchParams.set('code_challenge_method', 'S256');
     return url.toString();
   },
@@ -56,31 +64,54 @@ export const tiktokAdapter: SocialProviderAdapter = {
       }).toString(),
     });
     const info = await fetchJsonOrThrow<{
-      data?: { user?: { open_id: string; display_name?: string; username?: string; avatar_url?: string } };
-    }>('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,username,avatar_url', {
+      data?: { user?: { open_id: string; display_name?: string; avatar_url?: string } };
+    }>('https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,avatar_url', {
       headers: { Authorization: `Bearer ${tok.access_token}` },
     }).catch(() => ({
       data: {
         user: {
           open_id: tok.open_id,
           display_name: 'TikTok Creator',
-          username: tok.open_id,
           avatar_url: undefined as string | undefined,
         },
       },
     }));
     const user = info.data?.user;
-    const handle = user?.username || tok.open_id.slice(0, 14);
+    const handle = (user?.display_name || tok.open_id.slice(0, 14))
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '');
     return {
       externalAccountId: tok.open_id,
-      username: handle,
+      username: handle || tok.open_id.slice(0, 14),
       displayName: user?.display_name || `@${handle}`,
       avatarUrl: user?.avatar_url,
       profileUrl: `https://www.tiktok.com/@${handle}`,
       accessToken: tok.access_token,
       refreshToken: tok.refresh_token,
       expiresInSeconds: tok.expires_in ?? 86400,
-      scopes: (tok.scope || 'video.publish').split(','),
+      scopes: (tok.scope || 'video.upload').split(','),
+    };
+  },
+  async refreshToken(refreshToken: string) {
+    const { id, secret } = envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET');
+    const tok = await fetchJsonOrThrow<{
+      access_token: string;
+      refresh_token?: string;
+      expires_in?: number;
+    }>('https://open.tiktokapis.com/v2/oauth/token/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_key: id,
+        client_secret: secret,
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+      }).toString(),
+    });
+    return {
+      accessToken: tok.access_token,
+      refreshToken: tok.refresh_token ?? refreshToken,
+      expiresInSeconds: tok.expires_in ?? 86400,
     };
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
@@ -88,7 +119,66 @@ export const tiktokAdapter: SocialProviderAdapter = {
     if (!slide) throw new Error('TikTok post requires content.');
     const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
     const video = media.find((m) => m.kind === 'video');
-    if (!video) throw new Error('TikTok Direct Post requires an attached video asset.');
+    if (!video) throw new Error('TikTok upload requires an attached video asset (.mp4/.mov/.webm).');
+
+    // Check if the video is a local file (supports TikTok Sandbox FILE_UPLOAD to Creator Inbox!)
+    const localKeyMatch = video.publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/);
+    const localResolved = localKeyMatch ? resolveLocalMediaFile(localKeyMatch[1]!) : null;
+
+    if (localResolved) {
+      const videoBytes = fs.readFileSync(localResolved.filePath);
+      const totalSize = videoBytes.byteLength;
+      const chunkSize = totalSize <= 64 * 1024 * 1024 ? totalSize : 10 * 1024 * 1024;
+      const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
+
+      const initRes = await fetchJsonOrThrow<{
+        data?: { publish_id?: string; upload_url?: string };
+      }>('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${input.accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify({
+          source_info: {
+            source: 'FILE_UPLOAD',
+            video_size: totalSize,
+            chunk_size: chunkSize,
+            total_chunk_count: totalChunkCount,
+          },
+        }),
+      });
+
+      const uploadUrl = initRes.data?.upload_url;
+      const publishId = initRes.data?.publish_id;
+      if (!uploadUrl || !publishId) {
+        throw new Error('TikTok inbox upload init did not return upload_url.');
+      }
+
+      for (let i = 0; i < totalChunkCount; i++) {
+        const start = i * chunkSize;
+        const end = i === totalChunkCount - 1 ? totalSize : start + chunkSize;
+        const chunk = videoBytes.subarray(start, end);
+        const putRes = await fetch(uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': video.mimeType || 'video/mp4',
+            'Content-Length': String(chunk.byteLength),
+            'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`,
+          },
+          body: chunk,
+        });
+        if (![200, 201, 206].includes(putRes.status)) {
+          throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} upload failed (${putRes.status}).`);
+        }
+      }
+
+      return {
+        externalPostId: publishId,
+        externalUrl: `https://www.tiktok.com/@${input.username}`,
+      };
+    }
+
     const res = await fetchJsonOrThrow<{ data?: { publish_id?: string } }>(
       'https://open.tiktokapis.com/v2/post/publish/video/init/',
       {
