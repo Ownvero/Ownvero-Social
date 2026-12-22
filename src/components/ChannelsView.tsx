@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { PROVIDER_CATALOG, type PostingSlot, type ProviderId } from '@/shared/contracts';
+import { OPEN_TO_EVERYONE, PROVIDER_CATALOG, type PostingSlot, type ProviderId } from '@/shared/contracts';
 import type { ProviderReadiness, SocialChannel } from './types';
 import { ProviderIcon, ProviderPill, StatusBadge } from './ProviderBadge';
 
@@ -312,9 +312,16 @@ export function ChannelsView({
             {error}
           </div>
         )}
+        {readiness.some((p) => p.configured && !OPEN_TO_EVERYONE.has(p.id)) && (
+          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[#5c5b56]">
+            Platforms marked “Testers only” have not approved Ownvero Social for everyone yet, so connecting only works
+            for accounts we have added as testers.
+          </p>
+        )}
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
           {readiness.map((p) => {
             const isOpen = connectingProvider === p.id;
+            const testersOnly = p.configured && !OPEN_TO_EVERYONE.has(p.id);
             return (
               <div
                 key={p.id}
@@ -332,12 +339,14 @@ export function ChannelsView({
                   </div>
                   <span
                     className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                      p.configured
-                        ? 'bg-emerald-50 text-emerald-800'
-                        : 'bg-[#f1f0ea] text-[#5c5b56]'
+                      testersOnly
+                        ? 'bg-amber-50 text-amber-800'
+                        : p.configured
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-[#f1f0ea] text-[#5c5b56]'
                     }`}
                   >
-                    {p.configured ? 'Ready' : 'Setup needed'}
+                    {testersOnly ? 'Testers only' : p.configured ? 'Ready' : 'Setup needed'}
                   </span>
                 </div>
 

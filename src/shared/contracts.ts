@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { getPostForm } from './post-form';
 
+/**
+ * Platforms anyone can connect. The rest only accept accounts added as testers
+ * until the platform approves the app for the public; add them here once it does.
+ */
+export const OPEN_TO_EVERYONE: ReadonlySet<ProviderId> = new Set<ProviderId>(['bluesky']);
+
 export const PROVIDER_IDS = [
   'instagram-standalone',
   'instagram-unified',

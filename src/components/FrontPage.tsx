@@ -1,6 +1,6 @@
 import type { StaticImageData } from 'next/image';
 import Link from 'next/link';
-import type { ProviderId } from '@/shared/contracts';
+import { OPEN_TO_EVERYONE, type ProviderId } from '@/shared/contracts';
 import { AppIcon } from './brand/app-icon';
 import { ProviderIcon } from './ProviderBadge';
 import calendarShot from './front/calendar.webp';
@@ -8,9 +8,8 @@ import composerShot from './front/composer.webp';
 import storyShot from './front/story.webp';
 import timesShot from './front/times.webp';
 
-/** `open` means anyone can connect it. Set it once the platform has approved the app for the public. */
-const PLATFORMS: Array<{ id: ProviderId; name: string; posts: string; open?: true }> = [
-  { id: 'bluesky', name: 'Bluesky', posts: 'Posts and threads, photos, video', open: true },
+const PLATFORMS: Array<{ id: ProviderId; name: string; posts: string }> = [
+  { id: 'bluesky', name: 'Bluesky', posts: 'Posts and threads, photos, video' },
   { id: 'instagram-standalone', name: 'Instagram', posts: 'Posts, carousels, Reels, Stories' },
   { id: 'tiktok', name: 'TikTok', posts: 'Videos, sent to your TikTok inbox to finish' },
   { id: 'youtube', name: 'YouTube', posts: 'Videos and Shorts, with tags and thumbnails' },
@@ -103,10 +102,10 @@ export function FrontPage() {
                 </span>
                 <span
                   className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
-                    p.open ? 'bg-[#a1ff80] text-[#063e2c]' : 'bg-[#f0efe8] text-[#4a4a46]'
+                    OPEN_TO_EVERYONE.has(p.id) ? 'bg-[#a1ff80] text-[#063e2c]' : 'bg-[#f0efe8] text-[#4a4a46]'
                   }`}
                 >
-                  {p.open ? 'Available now' : 'Coming soon'}
+                  {OPEN_TO_EVERYONE.has(p.id) ? 'Available now' : 'Coming soon'}
                 </span>
               </li>
             ))}

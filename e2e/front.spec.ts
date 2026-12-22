@@ -35,6 +35,14 @@ test('from the front page to an account, and back after signing out', async ({ p
   await page.getByLabel('Password').fill('Password!2026');
   await page.getByRole('button', { name: 'Create workspace' }).click();
   await expect(page.getByRole('button', { name: 'New Post' })).toBeVisible();
+  await page.goto(`${base}/channels`);
+  const card = (link: string) => page.locator('div.rounded-xl', { has: page.getByRole('link', { name: link, exact: true }) });
+  await expect(card('Connect YouTube')).toContainText('Testers only');
+  await expect(page.locator('div.rounded-xl', { has: page.getByRole('button', { name: 'Connect Bluesky' }) })).toContainText('Ready');
+  await expect(page.getByText(/only works\s+for accounts we have added/)).toBeVisible();
+  const results = await new AxeBuilder({ page }).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/channels.png`, fullPage: true });
   await page.goto(base);
   await expect(page.getByRole('button', { name: 'New Post' })).toBeVisible();
   await page.request.delete(`${base}/api/v1/auth/session`);
