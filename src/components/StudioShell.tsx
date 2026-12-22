@@ -32,6 +32,7 @@ import { AiStudioView } from './AiStudioView';
 import { AnalyticsView } from './AnalyticsView';
 import { PlugsAndApprovalsView } from './PlugsAndApprovalsView';
 import { SettingsView } from './SettingsView';
+import type { Notice } from './publishNotice';
 import { ComposerModal } from './ComposerModal';
 
 export type StudioTab =
@@ -57,6 +58,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const [oauthNotice, setOauthNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [publishNotice, setPublishNotice] = useState<Notice | null>(null);
   const [loading, setLoading] = useState(true);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -315,11 +317,27 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
         </div>
 
         <main className="mx-auto w-full max-w-6xl flex-1 p-6">
+          {publishNotice && (
+            <div
+              role={publishNotice.type === 'error' ? 'alert' : 'status'}
+              className={`mb-4 flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${
+                publishNotice.type === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-700'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              <span>{publishNotice.text}</span>
+              <button type="button" onClick={() => setPublishNotice(null)} className="font-medium underline">
+                Dismiss
+              </button>
+            </div>
+          )}
           {tab === 'calendar' && (
             <CalendarView
               posts={posts}
               channels={channels}
               onRefresh={loadWorkspaceData}
+              onNotice={setPublishNotice}
               onOpenComposer={(dateIso) => {
                 setComposerPrefill(dateIso ? { scheduledAt: dateIso } : null);
                 setComposerOpen(true);
@@ -385,7 +403,10 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
       <ComposerModal
         open={composerOpen}
         onClose={() => setComposerOpen(false)}
-        onSaved={loadWorkspaceData}
+        onSaved={(notice) => {
+          setPublishNotice(notice ?? null);
+          void loadWorkspaceData();
+        }}
         onMediaUploaded={loadWorkspaceData}
         channels={channels}
         assets={assets}

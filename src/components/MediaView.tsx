@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { Film, Folder, Image as ImageIcon, Send, Trash2, Upload } from 'lucide-react';
 import type { MediaAsset } from './types';
+import { uploadMedia } from './uploadMedia';
 
 interface MediaViewProps {
   assets: MediaAsset[];
@@ -21,6 +22,7 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
   const [folderFilter, setFolderFilter] = useState<string>('ALL');
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [percent, setPercent] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const folders = ['ALL', ...new Set(assets.map((a) => a.folder))];
@@ -33,18 +35,12 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
     setUploading(true);
     try {
       for (const file of Array.from(files)) {
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('folder', folderFilter === 'ALL' ? 'Uploads' : folderFilter);
-        const res = await fetch('/api/v1/media', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          setError(data.error || `Upload failed for ${file.name}`);
-          break;
-        }
+        await uploadMedia(file, folderFilter === 'ALL' ? 'Uploads' : folderFilter, setPercent);
       }
-      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     } finally {
+      onRefresh();
       setUploading(false);
       if (inputRef.current) inputRef.current.value = '';
     }
@@ -92,7 +88,7 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
           >
             <Upload className="h-3.5 w-3.5" />
-            {uploading ? 'Uploading...' : 'Upload files'}
+            {uploading ? `Uploading ${percent}%` : 'Upload files'}
           </button>
         </div>
       </div>

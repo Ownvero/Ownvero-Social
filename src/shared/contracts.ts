@@ -14,6 +14,18 @@ export const PROVIDER_IDS = [
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
+export const UPLOAD_MAX_BYTES = 250 * 1024 * 1024;
+export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** These adapters only send text today. Block media instead of silently publishing without it. */
+export const TEXT_ONLY_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>([
+  'x',
+  'linkedin',
+  'threads',
+  'facebook',
+  'bluesky',
+]);
+
 export const POST_FORMATS = ['POST', 'REEL', 'STORY', 'SHORT', 'CAROUSEL', 'THREAD'] as const;
 export type PostFormat = (typeof POST_FORMATS)[number];
 
@@ -355,6 +367,13 @@ export function validateVariantContent(
         field: `items[${idx}].text`,
         severity: 'error',
         message: `Slide ${idx + 1} exceeds ${cap.shortName} limit (${item.text.length}/${cap.maxChars} chars).`,
+      });
+    }
+    if (item.mediaIds.length > 0 && TEXT_ONLY_PROVIDERS.has(providerId)) {
+      issues.push({
+        field: `items[${idx}].mediaIds`,
+        severity: 'error',
+        message: `Images and videos are not supported for ${cap.shortName} yet. Deselect it, or remove the media from its version of the post.`,
       });
     }
     if (item.mediaIds.length > cap.maxMediaPerItem) {

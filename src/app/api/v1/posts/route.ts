@@ -3,7 +3,7 @@ import { getDb } from '@/server/db';
 import { randomId } from '@/server/crypto';
 import { recordAuditLog } from '@/server/auth';
 import { computeNextQueueSlot } from '@/server/domain/queue';
-import { processDueVariants } from '@/server/scheduler';
+import { publishPostNow, type PublishOutcome } from '@/server/scheduler';
 import {
   CreatePostSchema,
   validateVariantContent,
@@ -257,17 +257,17 @@ export async function POST(req: NextRequest) {
     });
 
     // If user chose Publish Now and approval is not blocking, execute immediately!
-    let publishSummary: { claimed: number; published: number; retried: number; failed: number } | undefined;
+    let publish: PublishOutcome | undefined;
     if (input.mode === 'PUBLISH_NOW' && status === 'QUEUED') {
-      publishSummary = await processDueVariants(db, { batchSize: 10 });
+      publish = await publishPostNow(db, postId);
     }
 
     return ok(
       {
         id: postId,
-        status: publishSummary && publishSummary.published > 0 ? 'PUBLISHED' : status,
+        status: publish?.state === 'published' ? 'PUBLISHED' : status,
         scheduledAt: scheduledAt?.toISOString() ?? null,
-        publishSummary,
+        publish,
       },
       201
     );

@@ -26,11 +26,13 @@ import {
 } from '@/shared/contracts';
 import type { ComposerPrefill, MediaAsset, SocialChannel } from './types';
 import { ProviderIcon } from './ProviderBadge';
+import { noticeFromPublish, type Notice } from './publishNotice';
+import { uploadMedia } from './uploadMedia';
 
 interface ComposerModalProps {
   open: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (notice?: Notice) => void;
   onMediaUploaded?: () => void;
   channels: SocialChannel[];
   assets: MediaAsset[];
@@ -67,6 +69,8 @@ export function ComposerModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [localUploadedAssets, setLocalUploadedAssets] = useState<MediaAsset[]>([]);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(0);
+  const initialized = useRef(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>('global');
@@ -85,7 +89,13 @@ export function ComposerModal({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initialized.current = false;
+      return;
+    }
+    // Channels are re-fetched after an upload; resetting then would wipe the draft and its media.
+    if (initialized.current) return;
+    initialized.current = true;
     setError(null);
     setBusyMode(null);
     setActiveTab('global');
@@ -260,16 +270,7 @@ export function ComposerModal({
     setUploadingMedia(true);
     try {
       for (const file of Array.from(files)) {
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('folder', 'Uploads');
-        const res = await fetch('/api/v1/media', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (!res.ok) {
-          setError(data.error || `Upload failed for ${file.name}`);
-          break;
-        }
-        const uploaded = data.asset as MediaAsset;
+        const uploaded = await uploadMedia(file, 'Uploads', setUploadPercent);
         setLocalUploadedAssets((prev) => [uploaded, ...prev]);
         updateActiveSlides((prev) =>
           prev.map((slide, idx) =>
@@ -280,8 +281,8 @@ export function ComposerModal({
         );
       }
       onMediaUploaded?.();
-    } catch {
-      setError('Upload failed — supported formats: MP4, MOV, WebM, JPG, PNG, WebP.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     } finally {
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -335,6 +336,10 @@ export function ComposerModal({
       setError(blockingErrors[0]!);
       return;
     }
+    if (uploadingMedia) {
+      setError('Wait for the upload to finish first.');
+      return;
+    }
     setBusyMode(mode);
     try {
       const variants = selectedChannels.map((ch) => {
@@ -374,7 +379,8 @@ export function ComposerModal({
         setBusyMode(null);
         return;
       }
-      onSaved();
+      // The post is saved either way, so close the composer: submitting again would duplicate it.
+      onSaved(noticeFromPublish(data.publish));
       onClose();
     } catch {
       setError('Network error while saving post.');
@@ -634,7 +640,7 @@ export function ComposerModal({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
               >
                 <Upload className="h-3.5 w-3.5" />
-                {uploadingMedia ? 'Uploading...' : 'Upload Video / Image'}
+                {uploadingMedia ? `Uploading ${uploadPercent}%` : 'Upload Video / Image'}
               </button>
               <button
                 type="button"
