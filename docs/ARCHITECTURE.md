@@ -1,4 +1,4 @@
-# Architecture Overview — Ownvero Social Publishing Platform
+# Architecture Overview — Ownvero Social
 
 ## 1. Deployment Modes
 The platform runs from a single Next.js + PostgreSQL + Worker codebase in two primary modes:

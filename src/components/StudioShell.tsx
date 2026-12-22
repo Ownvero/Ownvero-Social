@@ -1,4 +1,5 @@
 'use client';
+import { AppIcon } from '@/components/brand/app-icon';
 
 import { useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -186,10 +187,8 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
       <aside className="hidden w-56 shrink-0 flex-col border-r border-[#e5e4de] bg-white md:flex">
         <div className="border-b border-[#e5e4de] px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#141413] text-white">
-              <Send className="h-3.5 w-3.5" />
-            </div>
-            <span className="text-sm font-bold tracking-tight text-[#141413]">Ownvero</span>
+            <AppIcon size={28} />
+            <span className="text-sm font-bold tracking-tight text-[#141413]">Ownvero Social</span>
           </div>
 
           {session?.workspaces && (

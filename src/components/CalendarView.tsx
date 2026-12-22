@@ -122,7 +122,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
     if (action === 'delete') {
       const live = posts.find((p) => p.id === postId)?.variants.some((v) => v.status === 'PUBLISHED');
       const question = live
-        ? 'Remove this post from Ownvero? It stays online: to take it down, delete it on the platform itself.'
+        ? 'Remove this post from Ownvero Social? It stays online: to take it down, delete it on the platform itself.'
         : 'Delete this post? This cannot be undone.';
       if (!window.confirm(question)) return;
     }

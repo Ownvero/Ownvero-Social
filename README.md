@@ -1,4 +1,4 @@
-# Ownvero Social Publishing Platform
+# Ownvero Social
 
 Hosted multi-tenant SaaS and self-hostable social media publishing studio — built as an original clean-room Postiz alternative under Ownvero engineering, security, and design standards.
 

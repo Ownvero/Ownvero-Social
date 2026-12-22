@@ -190,7 +190,7 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
   await db.query(
     `INSERT INTO media_assets (id, workspace_id, uploaded_by, filename, mime_type, kind, bytes, width, height, storage_driver, storage_key, public_url, folder, tags, alt_text)
      VALUES
-       ('med_seed_1', $1, $2, 'launch-cover-1080.svg', 'image/svg+xml', 'image', $3, 1080, 1080, 'local', 'med_seed_launch.svg', '/api/v1/media/file/med_seed_launch.svg', 'Launches', '["launch","instagram"]'::jsonb, 'Ownvero launch cover'),
+       ('med_seed_1', $1, $2, 'launch-cover-1080.svg', 'image/svg+xml', 'image', $3, 1080, 1080, 'local', 'med_seed_launch.svg', '/api/v1/media/file/med_seed_launch.svg', 'Launches', '["launch","instagram"]'::jsonb, 'Ownvero Social launch cover'),
        ('med_seed_2', $1, $2, 'workflow-carousel-01.svg', 'image/svg+xml', 'image', $4, 1080, 1080, 'local', 'med_seed_carousel.svg', '/api/v1/media/file/med_seed_carousel.svg', 'Carousels', '["workflow","carousel"]'::jsonb, 'Creator workflow slide'),
        ('med_seed_3', $1, $2, 'q4-growth-card.svg', 'image/svg+xml', 'image', $5, 1080, 1080, 'local', 'med_seed_metrics.svg', '/api/v1/media/file/med_seed_metrics.svg', 'Analytics', '["metrics","linkedin"]'::jsonb, 'Q4 growth card')
      ON CONFLICT (id) DO NOTHING`,
@@ -226,7 +226,7 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
           channelId: 'ch_ig_main',
           provider: 'instagram-standalone',
           format: 'CAROUSEL',
-          items: [{ id: 's1', text: 'Connect Instagram in 1 click — no Facebook Page needed. Swipe through the new Ownvero publishing flow.', mediaIds: ['med_seed_1', 'med_seed_2'] }],
+          items: [{ id: 's1', text: 'Connect Instagram in 1 click — no Facebook Page needed. Swipe through the new Ownvero Social publishing flow.', mediaIds: ['med_seed_1', 'med_seed_2'] }],
           firstComment: '#instagramtips #socialmediamanager #creatorworkflow',
           status: 'PUBLISHED',
           extId: 'ig_1802918231',

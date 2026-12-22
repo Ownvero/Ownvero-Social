@@ -1,4 +1,5 @@
 'use client';
+import { AppIcon } from '@/components/brand/app-icon';
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -159,9 +160,7 @@ export default function LoginPage() {
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#f8f8f6] px-4 py-12">
       <main className="w-full max-w-md rounded-xl border border-[#e5e4de] bg-white p-8 shadow-xs">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#141413] text-white">
-            <Send className="h-4 w-4" />
-          </div>
+          <AppIcon size={36} />
           <div>
             <p className="text-sm font-semibold text-[#141413]">Ownvero Social</p>
             <p className="text-xs text-[#5c5b56]">Multi-channel publishing studio</p>

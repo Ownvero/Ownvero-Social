@@ -112,7 +112,7 @@ export function ChannelsView({
   }
 
   async function disconnectChannel(ch: SocialChannel) {
-    const question = `Disconnect @${ch.username}? Its drafts, scheduled posts, history and stats in Ownvero will be deleted too. Posts already online stay online.`;
+    const question = `Disconnect @${ch.username}? Its drafts, scheduled posts, history and stats in Ownvero Social will be deleted too. Posts already online stay online.`;
     if (!window.confirm(question)) return;
     setError(null);
     const res = await fetch(`/api/v1/channels/${ch.id}`, { method: 'DELETE' }).catch(() => null);

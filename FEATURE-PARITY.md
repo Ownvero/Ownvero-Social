@@ -1,6 +1,6 @@
 # Postiz Feature Parity Matrix
 
-| Feature Area | Postiz Behavior | Ownvero Social Publishing Platform | Status |
+| Feature Area | Postiz Behavior | Ownvero Social | Status |
 | --- | --- | --- | --- |
 | **1-Click Instagram Login (Standalone)** | Connect Instagram Creator/Business directly without a Facebook Page | `instagram-standalone` OAuth + 60-day token exchange + Reels/Carousel/Feed/Story + First Comment | Implemented |
 | **Instagram via Meta Unified / FB Login** | Connect Instagram through Meta Business / Facebook Page | `instagram-unified` OAuth + `config_id` support + full Graph publishing | Implemented |
