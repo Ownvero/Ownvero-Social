@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { randomId } from '@/server/crypto';
 import { hasMinRole, recordAuditLog } from '@/server/auth';
+import { savePost } from '@/server/save-post';
 import { publishPostNow } from '@/server/scheduler';
 import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
 
@@ -17,6 +18,11 @@ const PatchPostSchema = z.object({
   title: z.string().max(200).optional(),
   globalContent: z.string().max(10000).optional(),
 });
+
+/** Replaces everything in a post that has not gone out yet. Takes the same body as creating one. */
+export async function PUT(req: NextRequest, context: { params: Promise<{ id: string }> }) {
+  return savePost(req, (await context.params).id);
+}
 
 export async function PATCH(
   req: NextRequest,
@@ -47,7 +53,7 @@ export async function PATCH(
         await tx.query(
           `UPDATE posts
            SET scheduled_at = $1::timestamptz,
-               status = CASE WHEN status = 'DRAFT' THEN 'QUEUED' ELSE status END,
+               status = CASE WHEN status IN ('DRAFT', 'FAILED', 'PARTIAL') THEN 'QUEUED' ELSE status END,
                updated_at = NOW()
            WHERE id = $2`,
           [body.scheduledAt, id]
@@ -57,6 +63,9 @@ export async function PATCH(
            SET scheduled_at = $1::timestamptz,
                next_attempt_at = $1::timestamptz,
                status = CASE WHEN status IN ('DRAFT', 'FAILED') THEN 'QUEUED' ELSE status END,
+               -- A new time is a fresh start; without this a post that used up its retries fails at once.
+               attempt_count = 0,
+               last_error = NULL,
                updated_at = NOW()
            WHERE post_id = $2 AND status NOT IN ('PUBLISHED', 'PUBLISHING')`,
           [body.scheduledAt, id]

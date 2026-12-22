@@ -9,8 +9,8 @@ export const dynamic = 'force-dynamic';
 const CreatePlugSchema = z.object({
   name: z.string().min(2).max(100),
   channelId: z.string().nullable().optional(),
-  triggerType: z.enum(['AFTER_PUBLISH', 'MIN_LIKES', 'MIN_COMMENTS']).default('AFTER_PUBLISH'),
-  triggerThreshold: z.number().int().min(0).max(100000).default(0),
+  // Like and comment triggers were offered once but nothing ever checked them, so they are refused.
+  triggerType: z.literal('AFTER_PUBLISH').default('AFTER_PUBLISH'),
   delayMinutes: z.number().int().min(0).max(1440).default(2),
   content: z.string().min(2).max(2000),
 });
@@ -57,7 +57,7 @@ export async function POST(req: NextRequest) {
         body.channelId ?? null,
         body.name.trim(),
         body.triggerType,
-        body.triggerThreshold,
+        0,
         body.delayMinutes,
         body.content.trim(),
       ]

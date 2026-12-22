@@ -41,7 +41,7 @@ test.describe('Ownvero Social Publishing Studio E2E', () => {
 
     // Analytics, Automation, Media, Settings tabs
     await page.getByRole('button', { name: 'Analytics', exact: true }).click();
-    await expect(page.getByText('Total Followers')).toBeVisible();
+    await expect(page.getByText('New likes').first()).toBeVisible();
 
     await page.getByRole('button', { name: /^Automation/ }).click();
     await expect(page.getByText(/Approval queue/)).toBeVisible();
@@ -277,5 +277,58 @@ test.describe('Ownvero Social Publishing Studio E2E', () => {
     expect(request.postDataJSON().variants[0]).toMatchObject({ format: 'STORY', items: [{ text: '' }] });
     expect(request.postDataJSON().variants[0].items[0].mediaIds).toHaveLength(1);
     await expect(page.getByRole('status').filter({ hasText: 'Published.' })).toBeVisible();
+  });
+
+  test('a draft can be reopened, changed and scheduled, and deleting asks first', async ({ page }) => {
+    const shot = (name: string) =>
+      process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) : Promise.resolve();
+    await page.goto('/');
+    await page.getByRole('button', { name: 'New Post' }).click();
+    const composer = page.getByRole('dialog', { name: 'Create and schedule post' });
+    await selectOnly(page, 'X');
+    await composer.getByLabel('Post text').fill('Draft to edit');
+    await composer.getByRole('button', { name: 'Save Draft' }).click();
+    await expect(composer).toBeHidden();
+
+    await page.getByRole('button', { name: 'Queue', exact: true }).click();
+    await page.getByRole('heading', { name: 'Draft to edit' }).click();
+    const details = page.getByRole('dialog', { name: 'Post details' });
+    await details.getByRole('button', { name: 'Edit' }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit post' });
+    await expect(editor.getByLabel('Post text')).toHaveValue('Draft to edit');
+    await editor.getByLabel('Post text').fill('Edited and scheduled');
+    await shot('edit-post');
+
+    await editor.locator('input[type=datetime-local]').fill('2020-01-01T10:00');
+    await editor.getByRole('button', { name: 'Schedule', exact: true }).click();
+    await expect(editor.getByText('That time has already passed')).toBeVisible();
+    await editor.locator('input[type=datetime-local]').fill('2099-01-01T10:00');
+    await editor.getByRole('button', { name: 'Schedule', exact: true }).click();
+    await expect(editor).toBeHidden();
+
+    await expect(page.getByRole('heading', { name: 'Draft to edit' })).toBeHidden();
+    const edited = page.getByRole('heading', { name: 'Edited and scheduled' });
+    await expect(edited).toHaveCount(1);
+    await edited.click();
+    page.once('dialog', (d) => void d.dismiss());
+    await details.getByRole('button', { name: 'Delete' }).click();
+    await expect(details).toBeVisible();
+    page.once('dialog', (d) => void d.accept());
+    await details.getByRole('button', { name: 'Delete' }).click();
+    await expect(details).toBeHidden();
+    await expect(edited).toHaveCount(0);
+
+    await page.getByRole('button', { name: 'Analytics', exact: true }).click();
+    await expect(page.getByText('New views per day')).toBeVisible();
+    await expect(page.getByText('Link Clicks')).toBeHidden();
+    const stats = await (await page.request.get('/api/v1/analytics?days=30')).json();
+    const charted = stats.series.reduce((sum: number, d: { views: number }) => sum + d.views, 0);
+    expect(charted).toBeGreaterThan(0);
+    expect(charted).toBe(stats.summary.views);
+    if (process.env.SHOTS) await page.waitForTimeout(2500); // Let the chart finish drawing.
+    await shot('analytics');
+    await page.getByRole('button', { name: /^Automation/ }).click();
+    await expect(page.getByText('When likes reach threshold')).toHaveCount(0);
+    await shot('automation');
   });
 });

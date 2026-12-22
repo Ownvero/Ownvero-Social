@@ -63,6 +63,7 @@ export function SettingsView({
   }
 
   async function deleteSetting(kind: string, id: string) {
+    if (!window.confirm('Delete this? It cannot be undone.')) return;
     await fetch(`/api/v1/settings?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });

@@ -1,4 +1,4 @@
-import type { PostFormat, PostingSlot, ProviderId, RepeatInterval, SlideItem, WorkspaceRole } from '@/shared/contracts';
+import type { PostFormat, PostingSlot, ProviderId, RepeatInterval, SlideItem, WorkspaceRole, VariantSettings } from '@/shared/contracts';
 
 export interface WorkspaceSummary {
   id: string;
@@ -61,7 +61,7 @@ export interface PostVariantRecord {
   provider: ProviderId;
   format: PostFormat;
   items: SlideItem[];
-  settings: Record<string, unknown>;
+  settings: VariantSettings;
   first_comment: string | null;
   first_comment_delay_minutes: number;
   status: string;
@@ -118,38 +118,21 @@ export interface AutoPlugRecord {
   last_triggered_at: string | null;
 }
 
+/** Growth over the period. null means the platform does not report it, or nothing was synced yet. */
 export interface AnalyticsResponse {
   days: number;
-  summary: {
-    impressions: number;
-    reach: number;
-    engagements: number;
-    clicks: number;
-    followers: number;
-    followerDelta: number;
-    engagementRate: number | null;
-  };
-  series: Array<{
-    date: string;
-    impressions: number;
-    reach: number;
-    engagements: number;
-    likes: number;
-    comments: number;
-    shares: number;
-    clicks: number;
-    followers: number;
-  }>;
+  lastSyncedOn: string | null;
+  summary: { followers: number | null; followerDelta: number; views: number | null; likes: number | null };
+  series: Array<{ date: string; views: number; likes: number }>;
   channels: Array<{
     channelId: string;
     provider: ProviderId;
     username: string;
     displayName: string;
-    followers: number;
-    impressions: number;
-    reach: number;
-    engagements: number;
-    clicks: number;
+    followers: number | null;
+    followerDelta: number;
+    views: number | null;
+    likes: number | null;
   }>;
 }
 
@@ -171,6 +154,8 @@ export interface ComposerPrefill {
   globalContent?: string;
   scheduledAt?: string;
   mediaIds?: string[];
+  /** A saved post to edit in place, instead of starting a new one. */
+  post?: PostRecord;
   perProviderDrafts?: Array<{
     provider: ProviderId;
     format: PostFormat;

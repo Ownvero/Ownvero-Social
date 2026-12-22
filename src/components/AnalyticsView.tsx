@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -12,8 +12,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, RefreshCw, TrendingUp } from 'lucide-react';
-import { PROVIDER_CATALOG } from '@/shared/contracts';
+import { Download, RefreshCw } from 'lucide-react';
+import { PROVIDER_CATALOG, type ProviderId } from '@/shared/contracts';
 import type { AnalyticsResponse, SocialChannel } from './types';
 import { ProviderPill } from './ProviderBadge';
 
@@ -26,6 +26,8 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
   const [channelId, setChannelId] = useState<string>('');
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const autoSynced = useRef(false);
 
   const loadAnalytics = useCallback(() => {
     const params = new URLSearchParams({ days: String(days) });
@@ -40,23 +42,38 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
     loadAnalytics();
   }, [loadAnalytics]);
 
-  async function syncLiveStats() {
+  const syncLiveStats = useCallback(async () => {
     setSyncing(true);
+    setSyncError(null);
     try {
-      await fetch('/api/v1/analytics/sync', { method: 'POST' });
+      const res = await fetch('/api/v1/analytics/sync', { method: 'POST' });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error);
+      const failed = (body.synced as Array<{ provider: ProviderId; error?: string }>).filter((c) => c.error);
+      if (failed.length) {
+        const names = failed.map((c) => `${PROVIDER_CATALOG[c.provider].shortName}: ${c.error}`).join('. ');
+        setSyncError(`Some channels could not be updated. ${names}.`);
+      }
       loadAnalytics();
+    } catch (err) {
+      setSyncError((err instanceof Error && err.message) || 'Could not update the numbers. Please try again.');
     } finally {
       setSyncing(false);
     }
-  }
+  }, [loadAnalytics]);
+
+  // Growth is the difference between daily readings, so take today's when the page is opened.
+  useEffect(() => {
+    if (!data || autoSynced.current) return;
+    autoSynced.current = true;
+    const hasLive = channels.some((c) => c.connection_mode === 'live');
+    if (hasLive && data.lastSyncedOn !== new Date().toISOString().slice(0, 10)) void syncLiveStats();
+  }, [data, channels, syncLiveStats]);
 
   function exportCsv() {
     if (!data) return;
-    const header = 'date,impressions,reach,engagements,likes,comments,shares,clicks,followers';
-    const rows = data.series.map(
-      (s) =>
-        `${s.date},${s.impressions},${s.reach},${s.engagements},${s.likes},${s.comments},${s.shares},${s.clicks},${s.followers}`
-    );
+    const header = 'date,new_views,new_likes';
+    const rows = data.series.map((s) => `${s.date},${s.views},${s.likes}`);
     const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -66,16 +83,12 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
     URL.revokeObjectURL(url);
   }
 
-  const hasMultiDaySeries = (data?.series.length ?? 0) >= 2;
-  const barData = (data?.channels ?? []).map((ch) => ({
-    name: `${PROVIDER_CATALOG[ch.provider].shortName}`,
-    followers: ch.followers,
-    impressions: ch.impressions,
-    engagements: ch.engagements,
-  }));
-  const hasAnyStats = (data?.channels ?? []).some(
-    (c) => c.followers > 0 || c.impressions > 0 || c.engagements > 0
+  const hasViewSeries = (data?.series ?? []).some((d) => d.views > 0);
+  const barData = (data?.channels ?? []).flatMap((ch) =>
+    ch.followers === null ? [] : [{ name: PROVIDER_CATALOG[ch.provider].shortName, followers: ch.followers }]
   );
+  const show = (value: number | null) => (value === null ? '—' : value.toLocaleString());
+  const signed = (value: number) => `${value > 0 ? '+' : ''}${value.toLocaleString()}`;
 
   return (
     <div className="space-y-5">
@@ -133,51 +146,39 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
 
       {data && (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#e5e4de] bg-white p-4">
-              <p className="text-xs text-[#5c5b56]">Total Followers</p>
-              <p className="mt-1.5 text-2xl font-bold text-[#141413] tabular-nums">
-                {data.summary.followers.toLocaleString()}
-              </p>
-              <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 tabular-nums">
-                <TrendingUp className="h-3 w-3" />+{data.summary.followerDelta.toLocaleString()} ({days}d)
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#e5e4de] bg-white p-4">
-              <p className="text-xs text-[#5c5b56]">Views &amp; Impressions</p>
-              <p className="mt-1.5 text-2xl font-bold text-[#141413] tabular-nums">
-                {data.summary.impressions.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[11px] text-[#5c5b56] tabular-nums">
-                Reach: {data.summary.reach.toLocaleString()}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#e5e4de] bg-white p-4">
-              <p className="text-xs text-[#5c5b56]">Engagements</p>
-              <p className="mt-1.5 text-2xl font-bold text-[#141413] tabular-nums">
-                {data.summary.engagements.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[11px] font-medium text-[#0f766e] tabular-nums">
-                {data.summary.engagementRate !== null
-                  ? `${data.summary.engagementRate}% rate`
-                  : 'Likes & interactions'}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[#e5e4de] bg-white p-4">
-              <p className="text-xs text-[#5c5b56]">Link Clicks</p>
-              <p className="mt-1.5 text-2xl font-bold text-[#141413] tabular-nums">
-                {data.summary.clicks.toLocaleString()}
-              </p>
-              <p className="mt-1 text-[11px] text-[#5c5b56]">{channels.length} connected channels</p>
-            </div>
+          {syncError && (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              {syncError}
+            </p>
+          )}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              {
+                label: 'Followers',
+                value: show(data.summary.followers),
+                note: `${signed(data.summary.followerDelta)} in ${days} days`,
+              },
+              { label: 'New views', value: show(data.summary.views), note: `Last ${days} days · YouTube only` },
+              { label: 'New likes', value: show(data.summary.likes), note: `Last ${days} days · TikTok only` },
+            ].map((card) => (
+              <div key={card.label} className="rounded-xl border border-[#e5e4de] bg-white p-4">
+                <p className="text-xs text-[#5c5b56]">{card.label}</p>
+                <p className="mt-1.5 text-2xl font-bold text-[#141413] tabular-nums">{card.value}</p>
+                <p className="mt-1 text-[11px] text-[#5c5b56] tabular-nums">{card.note}</p>
+              </div>
+            ))}
           </div>
+          <p className="text-[11px] text-[#5c5b56]">
+            Counting starts at the first sync, and each new day you open this page adds a reading. A dash means
+            the platform does not share that number with this app.
+          </p>
 
           <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
             <h3 className="text-sm font-semibold text-[#141413]">
-              {hasMultiDaySeries ? `Impressions (${days}d)` : 'Followers by channel'}
+              {hasViewSeries ? `New views per day (${days}d)` : 'Followers by channel'}
             </h3>
 
-            {!hasAnyStats ? (
+            {!hasViewSeries && barData.length === 0 ? (
               <div className="mt-4 flex h-56 flex-col items-center justify-center rounded-lg border border-dashed border-[#d4d3cb] text-center">
                 <p className="text-xs text-[#5c5b56]">No stats synced yet for connected channels.</p>
                 <button
@@ -188,7 +189,7 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
                   Sync live stats
                 </button>
               </div>
-            ) : hasMultiDaySeries ? (
+            ) : hasViewSeries ? (
               <div className="mt-4 h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={data.series} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
@@ -198,19 +199,11 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
                     <Tooltip />
                     <Area
                       type="monotone"
-                      dataKey="impressions"
+                      dataKey="views"
                       stroke="#0f766e"
                       fill="#ccfbf1"
                       strokeWidth={2}
-                      name="Impressions"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="reach"
-                      stroke="#141413"
-                      fill="#e5e4de"
-                      strokeWidth={1.5}
-                      name="Reach"
+                      name="New views"
                     />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -240,9 +233,8 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
                   <tr>
                     <th className="px-5 py-2.5 font-medium">Channel</th>
                     <th className="px-4 py-2.5 text-right font-medium">Followers</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Views / Impressions</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Engagements</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Clicks</th>
+                    <th className="px-4 py-2.5 text-right font-medium">New views</th>
+                    <th className="px-4 py-2.5 text-right font-medium">New likes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#f1f0ea] tabular-nums">
@@ -254,10 +246,9 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
                           <span className="font-medium text-[#141413]">@{ch.username}</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right">{ch.followers.toLocaleString()}</td>
-                      <td className="px-4 py-3 text-right">{ch.impressions.toLocaleString()}</td>
-                      <td className="px-4 py-3 text-right">{ch.engagements.toLocaleString()}</td>
-                      <td className="px-4 py-3 text-right">{ch.clicks.toLocaleString()}</td>
+                      <td className="px-4 py-3 text-right">{show(ch.followers)}</td>
+                      <td className="px-4 py-3 text-right">{show(ch.views)}</td>
+                      <td className="px-4 py-3 text-right">{show(ch.likes)}</td>
                     </tr>
                   ))}
                 </tbody>

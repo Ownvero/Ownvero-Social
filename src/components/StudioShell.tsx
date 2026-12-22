@@ -342,6 +342,10 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
                 setComposerPrefill(dateIso ? { scheduledAt: dateIso } : null);
                 setComposerOpen(true);
               }}
+              onEditPost={(post) => {
+                setComposerPrefill({ post });
+                setComposerOpen(true);
+              }}
             />
           )}
 

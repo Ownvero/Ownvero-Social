@@ -111,8 +111,12 @@ export function ChannelsView({
     }
   }
 
-  async function disconnectChannel(id: string) {
-    await fetch(`/api/v1/channels/${id}`, { method: 'DELETE' });
+  async function disconnectChannel(ch: SocialChannel) {
+    const question = `Disconnect @${ch.username}? Its drafts, scheduled posts, history and stats in Ownvero will be deleted too. Posts already online stay online.`;
+    if (!window.confirm(question)) return;
+    setError(null);
+    const res = await fetch(`/api/v1/channels/${ch.id}`, { method: 'DELETE' }).catch(() => null);
+    if (!res?.ok) setError('Could not disconnect the channel. Please try again.');
     onRefresh();
   }
 
@@ -216,7 +220,7 @@ export function ChannelsView({
                     )}
                     <button
                       type="button"
-                      onClick={() => disconnectChannel(ch.id)}
+                      onClick={() => disconnectChannel(ch)}
                       aria-label={`Disconnect ${ch.display_name}`}
                       className="rounded-md p-1.5 text-[#5c5b56] hover:bg-red-50 hover:text-red-700"
                     >

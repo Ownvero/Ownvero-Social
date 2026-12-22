@@ -3,6 +3,7 @@ import { getDb } from '@/server/db';
 import { decryptSecret, encryptSecret } from '@/server/crypto';
 import { getProviderAdapter } from '@/server/providers/registry';
 import { handleRouteError, ok, requireAuth } from '@/server/http';
+import { ANALYTICS_METRICS } from '@/server/domain/analytics';
 import type { ProviderId } from '@/shared/contracts';
 
 export const dynamic = 'force-dynamic';
@@ -34,9 +35,17 @@ export async function POST(req: NextRequest) {
     );
 
     const today = new Date().toISOString().slice(0, 10);
-    const synced: Array<{ channelId: string; provider: string; followers: number; impressions: number; engagements: number; error?: string }> = [];
+    const synced: Array<{
+      channelId: string;
+      provider: string;
+      followers: number;
+      impressions: number;
+      engagements: number;
+      error?: string;
+    }> = [];
 
     for (const ch of chRes.rows) {
+      if (!ANALYTICS_METRICS[ch.provider]) continue;
       try {
         let accessToken = decryptSecret(ch.access_token_enc);
 
@@ -48,10 +57,7 @@ export async function POST(req: NextRequest) {
         ) {
           const adapter = getProviderAdapter(ch.provider);
           if (adapter.refreshToken) {
-            const refreshed = await adapter.refreshToken(
-              decryptSecret(ch.refresh_token_enc),
-              accessToken
-            );
+            const refreshed = await adapter.refreshToken(decryptSecret(ch.refresh_token_enc), accessToken);
             accessToken = refreshed.accessToken;
             const nextExp = refreshed.expiresInSeconds
               ? new Date(Date.now() + refreshed.expiresInSeconds * 1000).toISOString()
@@ -84,7 +90,8 @@ export async function POST(req: NextRequest) {
             'https://open.tiktokapis.com/v2/user/info/?fields=open_id,follower_count,likes_count,video_count',
             { headers: { Authorization: `Bearer ${accessToken}` } }
           );
-          if (res.ok) {
+          if (!res.ok) throw new Error(`the platform refused to share its numbers (${res.status})`);
+          {
             const json = (await res.json()) as {
               data?: { user?: { follower_count?: number; likes_count?: number } };
             };
@@ -97,7 +104,8 @@ export async function POST(req: NextRequest) {
             'https://www.googleapis.com/youtube/v3/channels?part=statistics&mine=true',
             { headers: { Authorization: `Bearer ${accessToken}` } }
           );
-          if (res.ok) {
+          if (!res.ok) throw new Error(`the platform refused to share its numbers (${res.status})`);
+          {
             const json = (await res.json()) as {
               items?: Array<{
                 statistics?: { subscriberCount?: string; viewCount?: string };
@@ -113,7 +121,8 @@ export async function POST(req: NextRequest) {
           const res = await fetch(
             `https://${host}/v22.0/${encodeURIComponent(ch.external_account_id)}?fields=followers_count,media_count&access_token=${encodeURIComponent(accessToken)}`
           );
-          if (res.ok) {
+          if (!res.ok) throw new Error(`the platform refused to share its numbers (${res.status})`);
+          {
             const json = (await res.json()) as { followers_count?: number };
             followers = Number(json.followers_count ?? 0);
           }

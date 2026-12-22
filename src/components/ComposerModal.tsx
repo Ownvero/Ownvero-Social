@@ -31,6 +31,8 @@ import type { ComposerPrefill, MediaAsset, SocialChannel } from './types';
 import { PlatformOptions } from './PlatformOptions';
 import { PlatformPreview } from './PlatformPreview';
 import { ProviderIcon } from './ProviderBadge';
+import { PAST_TIME_MESSAGE, isPastTime } from './calendarDates';
+import { postToDraft, type ChannelDraftState } from './postToDraft';
 import { noticeFromPublish, type Notice } from './publishNotice';
 import { StoryEditor } from './story/StoryEditor';
 import type { StoryDoc } from './story/storyDoc';
@@ -46,14 +48,6 @@ interface ComposerModalProps {
   tags: Array<{ id: string; name: string; color: string }>;
   signatures: Array<{ id: string; name: string; content: string }>;
   prefill?: ComposerPrefill | null;
-}
-
-interface ChannelDraftState {
-  customized: boolean;
-  format: PostFormat;
-  items: SlideItem[];
-  firstComment: string;
-  settings: VariantSettings;
 }
 
 function defaultLocalDatetime(iso?: string): string {
@@ -121,8 +115,20 @@ export function ComposerModal({
 
     const connected = channels.filter((c) => c.status === 'CONNECTED');
     const nextOverrides: Record<string, ChannelDraftState> = {};
+    const saved = prefill?.post ? postToDraft(prefill.post) : null;
 
-    if (prefill?.perProviderDrafts && prefill.perProviderDrafts.length > 0) {
+    if (saved) {
+      const time = prefill?.post?.scheduled_at;
+      // A time that has passed would publish the moment it is saved.
+      setScheduledLocal(defaultLocalDatetime(time && new Date(time) > new Date() ? time : undefined));
+      setTitle(saved.title);
+      setGlobalSlides(saved.slides);
+      setGlobalFirstComment(saved.firstComment);
+      setRepeatInterval(saved.repeatInterval);
+      setSelectedTagIds(saved.tagIds);
+      setSelectedChannelIds(saved.channelIds);
+      Object.assign(nextOverrides, saved.overrides);
+    } else if (prefill?.perProviderDrafts && prefill.perProviderDrafts.length > 0) {
       const matchedIds: string[] = [];
       for (const draft of prefill.perProviderDrafts) {
         const ch = connected.find((c) => c.provider === draft.provider);
@@ -182,6 +188,9 @@ export function ComposerModal({
     () => channels.filter((c) => selectedChannelIds.includes(c.id)),
     [channels, selectedChannelIds]
   );
+
+  const editingPost = prefill?.post ?? null;
+  const isScheduled = editingPost?.status === 'QUEUED';
 
   if (!open) return null;
 
@@ -395,6 +404,10 @@ export function ComposerModal({
       setError('Wait for the upload to finish first.');
       return;
     }
+    if (mode === 'SCHEDULE' && isPastTime(scheduledLocal)) {
+      setError(PAST_TIME_MESSAGE);
+      return;
+    }
     setBusyMode(mode);
     try {
       const variants = selectedChannels.map((ch) => {
@@ -410,8 +423,8 @@ export function ComposerModal({
         };
       });
 
-      const res = await fetch('/api/v1/posts', {
-        method: 'POST',
+      const res = await fetch(editingPost ? `/api/v1/posts/${editingPost.id}` : '/api/v1/posts', {
+        method: editingPost ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim() || globalSlides[0]?.text.slice(0, 64) || 'Scheduled post',
@@ -446,12 +459,14 @@ export function ComposerModal({
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
         role="dialog"
         aria-modal="true"
-        aria-label="Create and schedule post"
+        aria-label={editingPost ? 'Edit post' : 'Create and schedule post'}
       >
         <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-xl">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-3.5">
-            <h2 className="text-sm font-semibold text-[#141413]">Create Post</h2>
+            <h2 className="text-sm font-semibold text-[#141413]">
+              {editingPost ? 'Edit Post' : 'Create Post'}
+            </h2>
             <button
               type="button"
               onClick={onClose}
@@ -982,7 +997,7 @@ export function ComposerModal({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
               >
                 <FileText className="h-3.5 w-3.5" />
-                Save Draft
+                {isScheduled ? 'Unschedule to Draft' : 'Save Draft'}
               </button>
               <button
                 type="button"
@@ -1008,7 +1023,7 @@ export function ComposerModal({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#141413] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
               >
                 <CalendarClock className="h-3.5 w-3.5" />
-                {busyMode === 'SCHEDULE' ? 'Scheduling...' : 'Schedule'}
+                {busyMode === 'SCHEDULE' ? 'Scheduling...' : isScheduled ? 'Save Changes' : 'Schedule'}
               </button>
               <button
                 type="button"

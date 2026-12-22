@@ -9,6 +9,7 @@ import {
   Clock,
   ExternalLink,
   List,
+  Pencil,
   Plus,
   Repeat,
   Send,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { PROVIDER_CATALOG } from '@/shared/contracts';
 import type { PostRecord, SocialChannel } from './types';
+import { PAST_TIME_MESSAGE, isPastTime, localDayKey, monthGrid, moveToDay } from './calendarDates';
+import { canEditPost } from './postToDraft';
 import { ProviderPill, StatusBadge } from './ProviderBadge';
 import { noticeFromPublish, type Notice } from './publishNotice';
 
@@ -26,6 +29,7 @@ interface CalendarViewProps {
   onRefresh: () => void;
   onNotice: (notice: Notice | null) => void;
   onOpenComposer: (dateIso?: string) => void;
+  onEditPost: (post: PostRecord) => void;
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -36,7 +40,7 @@ function toLocalDatetimeInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenComposer }: CalendarViewProps) {
+export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenComposer, onEditPost }: CalendarViewProps) {
   const [viewMode, setViewMode] = useState<'month' | 'queue'>('month');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [channelFilter, setChannelFilter] = useState<string>('ALL');
@@ -60,25 +64,14 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
   }, [posts, statusFilter, channelFilter]);
 
   const monthDays = useMemo(() => {
-    const year = cursor.getFullYear();
-    const month = cursor.getMonth();
-    const firstWeekday = new Date(year, month, 1).getDay();
-    const start = new Date(year, month, 1 - firstWeekday);
-    return Array.from({ length: 35 }, (_, idx) => {
-      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + idx);
-      return {
-        date: d,
-        key: d.toISOString().slice(0, 10),
-        inMonth: d.getMonth() === month,
-      };
-    });
+    return monthGrid(cursor.getFullYear(), cursor.getMonth());
   }, [cursor]);
 
   const postsByDay = useMemo(() => {
     const map = new Map<string, PostRecord[]>();
     for (const p of filteredPosts) {
       const ref = p.scheduled_at || p.published_at || p.created_at;
-      const key = ref.slice(0, 10);
+      const key = localDayKey(ref);
       const list = map.get(key) ?? [];
       list.push(p);
       map.set(key, list);
@@ -94,41 +87,50 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
   async function reschedulePostToDate(postId: string, targetDateKey: string) {
     const target = posts.find((p) => p.id === postId);
     if (!target) return;
-    const oldTime = target.scheduled_at ? new Date(target.scheduled_at) : new Date();
-    const [y, m, d] = targetDateKey.split('-').map(Number);
-    const updated = new Date(Date.UTC(y!, m! - 1, d!, oldTime.getUTCHours(), oldTime.getUTCMinutes()));
-    await fetch(`/api/v1/posts/${postId}`, {
+    const from = target.scheduled_at ? new Date(target.scheduled_at) : new Date();
+    await reschedule(postId, moveToDay(from, targetDateKey));
+  }
+
+  /** Reports failures instead of leaving the post looking moved when it was not. */
+  async function reschedule(postId: string, when: Date): Promise<boolean> {
+    if (Number.isNaN(when.getTime()) || isPastTime(when)) {
+      onNotice({ type: 'error', text: PAST_TIME_MESSAGE });
+      return false;
+    }
+    const res = await fetch(`/api/v1/posts/${postId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'reschedule', scheduledAt: updated.toISOString() }),
-    });
+      body: JSON.stringify({ action: 'reschedule', scheduledAt: when.toISOString() }),
+    }).catch(() => null);
+    onNotice(res?.ok ? null : { type: 'error', text: 'Could not change the time. Please try again.' });
     onRefresh();
+    return Boolean(res?.ok);
   }
 
   async function saveDrawerSchedule() {
     if (!selectedPost || !rescheduleValue) return;
     setActionBusy(true);
     try {
-      await fetch(`/api/v1/posts/${selectedPost.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'reschedule',
-          scheduledAt: new Date(rescheduleValue).toISOString(),
-        }),
-      });
+      await reschedule(selectedPost.id, new Date(rescheduleValue));
       setSelectedPost(null);
-      onRefresh();
     } finally {
       setActionBusy(false);
     }
   }
 
   async function runPostAction(postId: string, action: 'approve' | 'publish_now' | 'delete') {
+    if (action === 'delete') {
+      const live = posts.find((p) => p.id === postId)?.variants.some((v) => v.status === 'PUBLISHED');
+      const question = live
+        ? 'Remove this post from Ownvero? It stays online: to take it down, delete it on the platform itself.'
+        : 'Delete this post? This cannot be undone.';
+      if (!window.confirm(question)) return;
+    }
     setActionBusy(true);
     try {
       if (action === 'delete') {
-        await fetch(`/api/v1/posts/${postId}`, { method: 'DELETE' });
+        const res = await fetch(`/api/v1/posts/${postId}`, { method: 'DELETE' }).catch(() => null);
+        onNotice(res?.ok ? null : { type: 'error', text: 'Could not delete the post. Please try again.' });
         setSelectedPost(null);
       } else {
         const res = await fetch(`/api/v1/posts/${postId}`, {
@@ -150,7 +152,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
     }
   }
 
-  const todayKey = new Date().toISOString().slice(0, 10);
+  const todayKey = localDayKey(new Date());
 
   return (
     <div className="space-y-4">
@@ -287,7 +289,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
                     </span>
                     <button
                       type="button"
-                      onClick={() => onOpenComposer(new Date(`${key}T10:00:00.000Z`).toISOString())}
+                      onClick={() => onOpenComposer(new Date(`${key}T10:00`).toISOString())}
                       aria-label={`Schedule post on ${key}`}
                       className="rounded p-0.5 text-[#5c5b56] opacity-0 transition hover:bg-[#f1f0ea] hover:text-[#141413] group-hover:opacity-100"
                     >
@@ -486,6 +488,20 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
                 Delete
               </button>
               <div className="flex items-center gap-2">
+                {canEditPost(selectedPost) && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => {
+                      onEditPost(selectedPost);
+                      setSelectedPost(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                )}
                 {selectedPost.status === 'IN_REVIEW' && (
                   <button
                     type="button"

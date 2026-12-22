@@ -202,7 +202,7 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
     `INSERT INTO auto_plugs (id, workspace_id, channel_id, name, trigger_type, trigger_threshold, delay_minutes, content, enabled, trigger_count)
      VALUES
        ('plug_ig_first', $1, 'ch_ig_main', 'Instagram Hashtag First Comment', 'AFTER_PUBLISH', 0, 1, '#creatorops #socialmedia #contentworkflow #instagramreels', TRUE, 14),
-       ('plug_x_cta', $1, 'ch_x_main', 'X Viral CTA Plug', 'MIN_LIKES', 25, 10, 'If this breakdown helped, grab the full Notion template + checklist at ownvero.com/templates', TRUE, 6)
+       ('plug_x_cta', $1, 'ch_x_main', 'X Follow-up Comment', 'AFTER_PUBLISH', 0, 10, 'If this breakdown helped, grab the full Notion template + checklist at ownvero.com/templates', TRUE, 6)
      ON CONFLICT (id) DO NOTHING`,
     [wsPrimary]
   );
@@ -401,6 +401,8 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
     ch_th_main: 6150,
   };
 
+  // Stored like real readings: impressions and likes are all-time totals, not daily amounts.
+  const totals = channels.map(() => ({ impressions: 250_000, likes: 40_000 }));
   for (let d = 29; d >= 0; d--) {
     const dt = new Date(now - d * day);
     const dateStr = dt.toISOString().slice(0, 10);
@@ -416,6 +418,9 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
       const shares = Math.round(likes * 0.14);
       const clicks = Math.round(impressions * 0.018);
       const engagements = likes + comments + shares;
+      const total = totals[ci]!;
+      total.impressions += impressions;
+      total.likes += likes;
 
       await db.query(
         `INSERT INTO channel_analytics_daily (
@@ -423,7 +428,7 @@ export async function ensureDemoSeeded(db: DbClient): Promise<void> {
            engagements, likes, comments, shares, clicks
          ) VALUES ($1, $2, $3::date, $4, $5, $6, $7, $8, $9, $10, $11)
          ON CONFLICT (channel_id, metric_date) DO NOTHING`,
-        [ch.id, wsPrimary, dateStr, followers, impressions, reach, engagements, likes, comments, shares, clicks]
+        [ch.id, wsPrimary, dateStr, followers, total.impressions, reach, engagements, total.likes, comments, shares, clicks]
       );
     }
   }

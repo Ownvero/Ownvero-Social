@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Plus, Trash2, XCircle } from 'lucide-react';
 import { PROVIDER_CATALOG } from '@/shared/contracts';
+import { getPostForm } from '@/shared/post-form';
 import type { AutoPlugRecord, PostRecord, SocialChannel } from './types';
 import { ProviderPill } from './ProviderBadge';
 
@@ -21,13 +22,12 @@ export function PlugsAndApprovalsView({
 }: PlugsAndApprovalsProps) {
   const [name, setName] = useState('');
   const [channelId, setChannelId] = useState('');
-  const [triggerType, setTriggerType] = useState<'AFTER_PUBLISH' | 'MIN_LIKES' | 'MIN_COMMENTS'>(
-    'AFTER_PUBLISH'
-  );
-  const [threshold, setThreshold] = useState(25);
   const [content, setContent] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const commentChannels = channels.filter(
+    (c) => getPostForm(c.provider, PROVIDER_CATALOG[c.provider].formats[0]!).firstComment
+  );
   const reviewQueue = posts.filter((p) => p.status === 'IN_REVIEW');
 
   async function createPlug(e: React.FormEvent) {
@@ -40,8 +40,7 @@ export function PlugsAndApprovalsView({
         body: JSON.stringify({
           name,
           channelId: channelId || null,
-          triggerType,
-          triggerThreshold: triggerType === 'AFTER_PUBLISH' ? 0 : threshold,
+          triggerType: 'AFTER_PUBLISH',
           content,
         }),
       });
@@ -63,6 +62,7 @@ export function PlugsAndApprovalsView({
   }
 
   async function deletePlug(id: string) {
+    if (!window.confirm('Delete this rule? It cannot be undone.')) return;
     await fetch(`/api/v1/plugs?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
     onRefresh();
   }
@@ -85,6 +85,11 @@ export function PlugsAndApprovalsView({
         <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
           <h2 className="text-sm font-semibold text-[#141413]">Auto-plugs &amp; first comments</h2>
 
+          <p className="mt-1 text-xs text-[#5c5b56]">
+            Adds this comment right after a post goes out, unless the post has its own first comment. Works on
+            Instagram posts and reels, and on X.
+          </p>
+
           <form onSubmit={createPlug} className="mt-4 space-y-3 rounded-lg bg-[#f8f7f2] p-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <input
@@ -99,33 +104,13 @@ export function PlugsAndApprovalsView({
                 onChange={(e) => setChannelId(e.target.value)}
                 className="rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs"
               >
-                <option value="">All channels</option>
-                {channels.map((c) => (
+                <option value="">All channels that support it</option>
+                {commentChannels.map((c) => (
                   <option key={c.id} value={c.id}>
                     {PROVIDER_CATALOG[c.provider].shortName} · @{c.username}
                   </option>
                 ))}
               </select>
-            </div>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <select
-                value={triggerType}
-                onChange={(e) => setTriggerType(e.target.value as typeof triggerType)}
-                className="rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs"
-              >
-                <option value="AFTER_PUBLISH">After publish</option>
-                <option value="MIN_LIKES">When likes reach threshold</option>
-                <option value="MIN_COMMENTS">When comments reach threshold</option>
-              </select>
-              <input
-                type="number"
-                min={0}
-                disabled={triggerType === 'AFTER_PUBLISH'}
-                value={triggerType === 'AFTER_PUBLISH' ? 0 : threshold}
-                onChange={(e) => setThreshold(Number(e.target.value))}
-                placeholder="Threshold"
-                className="rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs tabular-nums disabled:bg-[#f1f0ea] disabled:text-[#5c5b56]"
-              />
             </div>
             <textarea
               required
@@ -165,7 +150,7 @@ export function PlugsAndApprovalsView({
                       <span className="rounded bg-[#f1f0ea] px-1.5 py-0.5 text-[11px] text-[#4a4a46]">
                         {plug.trigger_type === 'AFTER_PUBLISH'
                           ? 'After publish'
-                          : `${plug.trigger_type} ≥ ${plug.trigger_threshold}`}
+                          : 'Not available: this rule never runs'}
                       </span>
                     </div>
                     <p className="mt-1.5 text-xs text-[#4a4a46]">{plug.content}</p>

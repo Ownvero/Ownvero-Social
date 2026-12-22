@@ -1,6 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { getDb } from '@/server/db';
+import { ANALYTICS_METRICS, summarizeSnapshots } from '@/server/domain/analytics';
 import { handleRouteError, ok, requireAuth } from '@/server/http';
+import type { ProviderId } from '@/shared/contracts';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,110 +18,72 @@ export async function GET(req: NextRequest) {
 
     const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
 
-    const seriesRes = await db.query<{
-      metric_date: string;
-      impressions: string;
-      reach: string;
-      engagements: string;
-      likes: string;
-      comments: string;
-      shares: string;
-      clicks: string;
-      followers: string;
-    }>(
-      `SELECT metric_date::text AS metric_date,
-              SUM(impressions)::text AS impressions,
-              SUM(reach)::text AS reach,
-              SUM(engagements)::text AS engagements,
-              SUM(likes)::text AS likes,
-              SUM(comments)::text AS comments,
-              SUM(shares)::text AS shares,
-              SUM(clicks)::text AS clicks,
-              SUM(followers)::text AS followers
-       FROM channel_analytics_daily
-       WHERE workspace_id = $1
-         AND metric_date >= $2::date
-         AND ($3::text IS NULL OR channel_id = $3)
-       GROUP BY metric_date
-       ORDER BY metric_date ASC`,
-      [guard.ctx.workspace.id, cutoff, channelId]
-    );
-
-    const byChannelRes = await db.query<{
-      channel_id: string;
-      provider: string;
+    const channelRes = await db.query<{
+      id: string;
+      provider: ProviderId;
       username: string;
       display_name: string;
-      followers: string;
-      impressions: string;
-      reach: string;
-      engagements: string;
-      clicks: string;
     }>(
-      `SELECT c.id AS channel_id, c.provider, c.username, c.display_name,
-              MAX(a.followers)::text AS followers,
-              SUM(a.impressions)::text AS impressions,
-              SUM(a.reach)::text AS reach,
-              SUM(a.engagements)::text AS engagements,
-              SUM(a.clicks)::text AS clicks
-       FROM social_channels c
-       LEFT JOIN channel_analytics_daily a
-         ON a.channel_id = c.id AND a.metric_date >= $2::date
-       WHERE c.workspace_id = $1
-       GROUP BY c.id, c.provider, c.username, c.display_name
-       ORDER BY COALESCE(SUM(a.impressions), 0) DESC`,
-      [guard.ctx.workspace.id, cutoff]
+      `SELECT id, provider, username, display_name FROM social_channels
+       WHERE workspace_id = $1 AND ($2::text IS NULL OR id = $2)
+       ORDER BY created_at ASC`,
+      [guard.ctx.workspace.id, channelId]
+    );
+    const snapshotRes = await db.query<{
+      channel_id: string;
+      date: string;
+      followers: number;
+      impressions: number;
+      likes: number;
+    }>(
+      `SELECT channel_id, metric_date::text AS date, followers, impressions, likes
+       FROM channel_analytics_daily
+       WHERE workspace_id = $1 AND ($2::text IS NULL OR channel_id = $2)`,
+      [guard.ctx.workspace.id, channelId]
     );
 
-    const series = seriesRes.rows.map((r) => ({
-      date: r.metric_date.slice(0, 10),
-      impressions: Number(r.impressions),
-      reach: Number(r.reach),
-      engagements: Number(r.engagements),
-      likes: Number(r.likes),
-      comments: Number(r.comments),
-      shares: Number(r.shares),
-      clicks: Number(r.clicks),
-      followers: Number(r.followers),
-    }));
-
-    const totals = series.reduce(
-      (acc, cur) => ({
-        impressions: acc.impressions + cur.impressions,
-        reach: acc.reach + cur.reach,
-        engagements: acc.engagements + cur.engagements,
-        clicks: acc.clicks + cur.clicks,
-      }),
-      { impressions: 0, reach: 0, engagements: 0, clicks: 0 }
+    // Only count what a platform really reports, so the chart always adds up to the totals above it.
+    const metricsOf = new Map(channelRes.rows.map((c) => [c.id, ANALYTICS_METRICS[c.provider]]));
+    const growth = summarizeSnapshots(
+      snapshotRes.rows.map((r) => ({
+        channelId: r.channel_id,
+        date: r.date.slice(0, 10),
+        followers: Number(r.followers),
+        views: metricsOf.get(r.channel_id)?.views ? Number(r.impressions) : 0,
+        likes: metricsOf.get(r.channel_id)?.likes ? Number(r.likes) : 0,
+      })),
+      cutoff
     );
-    const latestFollowers = series.length ? series[series.length - 1]!.followers : 0;
-    const firstFollowers = series.length ? series[0]!.followers : 0;
-    const followerDelta = latestFollowers - firstFollowers;
-    const engagementRate =
-      totals.impressions > 0 && totals.engagements <= totals.impressions
-        ? Number(((totals.engagements / totals.impressions) * 100).toFixed(2))
-        : null;
-
-    return ok({
-      days,
-      summary: {
-        ...totals,
-        followers: latestFollowers,
-        followerDelta,
-        engagementRate,
-      },
-      series,
-      channels: byChannelRes.rows.map((c) => ({
-        channelId: c.channel_id,
+    const channels = channelRes.rows.map((c) => {
+      const metrics = ANALYTICS_METRICS[c.provider];
+      const g = growth.channels[c.id];
+      return {
+        channelId: c.id,
         provider: c.provider,
         username: c.username,
         displayName: c.display_name,
-        followers: Number(c.followers || 0),
-        impressions: Number(c.impressions || 0),
-        reach: Number(c.reach || 0),
-        engagements: Number(c.engagements || 0),
-        clicks: Number(c.clicks || 0),
-      })),
+        followers: g?.followers ?? null,
+        followerDelta: g?.followerDelta ?? 0,
+        views: metrics?.views && g ? g.views : null,
+        likes: metrics?.likes && g ? g.likes : null,
+      };
+    });
+    const total = (key: 'followers' | 'views' | 'likes') => {
+      const known = channels.flatMap((c) => c[key] ?? []);
+      return known.length ? known.reduce((a, b) => a + b, 0) : null;
+    };
+
+    return ok({
+      days,
+      lastSyncedOn: snapshotRes.rows.map((r) => r.date.slice(0, 10)).sort().at(-1) ?? null,
+      summary: {
+        followers: total('followers'),
+        followerDelta: channels.reduce((sum, c) => sum + c.followerDelta, 0),
+        views: total('views'),
+        likes: total('likes'),
+      },
+      series: growth.series,
+      channels,
     });
   } catch (err) {
     return handleRouteError(err);

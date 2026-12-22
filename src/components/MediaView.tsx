@@ -47,7 +47,10 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
   }
 
   async function deleteAsset(id: string) {
-    await fetch(`/api/v1/media?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!window.confirm('Delete this file? Any draft or scheduled post that uses it will lose it.')) return;
+    setError(null);
+    const res = await fetch(`/api/v1/media?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => null);
+    if (!res?.ok) setError('Could not delete the file. Please try again.');
     onRefresh();
   }
 
