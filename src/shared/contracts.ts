@@ -19,15 +19,6 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const UPLOAD_MAX_BYTES = 2000 * 1024 * 1024;
 export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 
-/** These adapters only send text today. Block media instead of silently publishing without it. */
-export const TEXT_ONLY_PROVIDERS: ReadonlySet<ProviderId> = new Set<ProviderId>([
-  'x',
-  'linkedin',
-  'threads',
-  'facebook',
-  'bluesky',
-]);
-
 export const POST_FORMATS = ['POST', 'REEL', 'STORY', 'SHORT', 'CAROUSEL', 'THREAD'] as const;
 export type PostFormat = (typeof POST_FORMATS)[number];
 
@@ -246,17 +237,17 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     requiresFacebookPage: false,
     authKind: 'oauth2',
     requiredEnvVars: ['X_CLIENT_ID', 'X_CLIENT_SECRET'],
-    docsSetupSummary: 'X Developer Portal -> OAuth 2.0 PKCE (tweet.read, tweet.write, users.read, offline.access).',
+    docsSetupSummary: 'X Developer Portal -> OAuth 2.0 PKCE (tweet.read, tweet.write, users.read, media, offline.access).',
   },
   linkedin: {
     id: 'linkedin',
     name: 'LinkedIn',
     shortName: 'LinkedIn',
-    tagline: 'Schedule personal thought leadership and company page posts with carousels & first comments.',
-    authBadge: 'Profile & Pages',
+    tagline: 'Post text, up to 20 photos, or a video to your personal profile.',
+    authBadge: 'Personal profile',
     accentColor: '#0A66C2',
     maxChars: 3000,
-    maxMediaPerItem: 9,
+    maxMediaPerItem: 20,
     maxThreadItems: 1,
     supportsVideo: true,
     supportsImage: true,
@@ -290,7 +281,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     requiresFacebookPage: false,
     authKind: 'oauth2',
     requiredEnvVars: ['THREADS_APP_ID', 'THREADS_APP_SECRET'],
-    docsSetupSummary: 'Meta App -> Threads API (threads_basic, threads_content_publish, threads_manage_insights).',
+    docsSetupSummary: 'Meta App -> Threads API (threads_basic, threads_content_publish, threads_manage_replies, threads_manage_insights).',
   },
   facebook: {
     id: 'facebook',
@@ -344,11 +335,14 @@ export interface ValidationIssue {
   message: string;
 }
 
+const fileTypeName = (mime: string) =>
+  ({ 'image/jpeg': 'JPEG', 'image/png': 'PNG', 'video/mp4': 'MP4', 'video/quicktime': 'MOV' })[mime] ?? mime;
+
 export function validateVariantContent(
   providerId: ProviderId,
   format: PostFormat,
   items: SlideItem[],
-  mediaById?: Record<string, { kind: 'image' | 'video'; bytes: number }>
+  mediaById?: Record<string, { kind: 'image' | 'video'; bytes: number; mime_type?: string }>
 ): ValidationIssue[] {
   const cap = PROVIDER_CATALOG[providerId];
   const issues: ValidationIssue[] = [];
@@ -392,15 +386,6 @@ export function validateVariantContent(
         message: `Slide ${idx + 1} exceeds ${cap.shortName} limit (${item.text.length}/${cap.maxChars} chars).`,
       });
     }
-    if (item.mediaIds.length > 0 && TEXT_ONLY_PROVIDERS.has(providerId)) {
-      issues.push({
-        field: `items[${idx}].mediaIds`,
-        severity: 'error',
-        message: `Images and videos are not supported for ${cap.shortName} yet. Deselect it, or remove the media from its version of the post.`,
-      });
-    }
-    if (form.media === 'none') return;
-
     const field = `items[${idx}].mediaIds`;
     const count = item.mediaIds.length;
     if (count > form.maxFiles) {
@@ -422,6 +407,17 @@ export function validateVariantContent(
       });
     }
     if (!mediaById) return;
+    const attached = item.mediaIds.flatMap((id) => mediaById[id] ?? []);
+    const standsAlone = attached.find(
+      (m) => (form.videoAlone && m.kind === 'video') || (form.gifAlone && m.mime_type === 'image/gif')
+    );
+    if (standsAlone && count > 1) {
+      issues.push({
+        field,
+        severity: 'error',
+        message: `${cap.shortName} takes ${standsAlone.kind === 'video' ? 'one video' : 'one GIF'} by itself, or photos, but not both together.`,
+      });
+    }
     for (const id of item.mediaIds) {
       const media = mediaById[id];
       if (!media) {
@@ -432,7 +428,21 @@ export function validateVariantContent(
         issues.push({
           field,
           severity: 'error',
-          message: `This video is ${Math.ceil(media.bytes / 1048576)} MB. This format allows up to ${form.maxVideoBytes / 1048576} MB.`,
+          message: `This video is ${Math.ceil(media.bytes / 1048576)} MB. This format allows up to ${Math.floor(form.maxVideoBytes / 1048576)} MB.`,
+        });
+      } else if (media.kind === 'image' && form.maxPhotoBytes && media.bytes > form.maxPhotoBytes) {
+        issues.push({
+          field,
+          severity: 'error',
+          message: `This photo is ${Math.ceil(media.bytes / 1048576)} MB. ${cap.shortName} allows up to ${Math.floor(form.maxPhotoBytes / 1048576)} MB.`,
+        });
+      }
+      const allowed = media?.kind === 'video' ? form.videoTypes : form.photoTypes;
+      if (media?.mime_type && allowed && !allowed.includes(media.mime_type)) {
+        issues.push({
+          field,
+          severity: 'error',
+          message: `${cap.shortName} only takes ${allowed.map(fileTypeName).join(' or ')} ${media.kind === 'video' ? 'videos' : 'photos'}. Convert this file, or choose another.`,
         });
       }
     }

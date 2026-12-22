@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  FileSpreadsheet,
   ExternalLink,
   List,
   Pencil,
@@ -17,15 +18,20 @@ import {
   X,
 } from 'lucide-react';
 import { PROVIDER_CATALOG } from '@/shared/contracts';
-import type { PostRecord, SocialChannel } from './types';
+import { PostThumb, coverAsset } from './PostThumb';
+import type { MediaAsset, PostRecord, SocialChannel } from './types';
 import { PAST_TIME_MESSAGE, isPastTime, localDayKey, monthGrid, moveToDay } from './calendarDates';
 import { canEditPost } from './postToDraft';
-import { ProviderPill, StatusBadge } from './ProviderBadge';
+import { ProviderIcon, ProviderPill, StatusBadge } from './ProviderBadge';
 import { noticeFromPublish, type Notice } from './publishNotice';
 
 interface CalendarViewProps {
   posts: PostRecord[];
   channels: SocialChannel[];
+  assets: MediaAsset[];
+  /** Set when the page was opened to show posts that did not go out. */
+  showFailed?: boolean;
+  onBulkSchedule: () => void;
   onRefresh: () => void;
   onNotice: (notice: Notice | null) => void;
   onOpenComposer: (dateIso?: string) => void;
@@ -40,9 +46,20 @@ function toLocalDatetimeInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenComposer, onEditPost }: CalendarViewProps) {
-  const [viewMode, setViewMode] = useState<'month' | 'queue'>('month');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+export function CalendarView({
+  posts,
+  channels,
+  assets,
+  showFailed = false,
+  onBulkSchedule,
+  onRefresh,
+  onNotice,
+  onOpenComposer,
+  onEditPost,
+}: CalendarViewProps) {
+  const [viewMode, setViewMode] = useState<'month' | 'queue'>(showFailed ? 'queue' : 'month');
+  const [statusFilter, setStatusFilter] = useState<string>(showFailed ? 'NOT_SENT' : 'ALL');
+  const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
   const [channelFilter, setChannelFilter] = useState<string>('ALL');
   const [cursor, setCursor] = useState(() => {
     const d = new Date();
@@ -55,7 +72,9 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
 
   const filteredPosts = useMemo(() => {
     return posts.filter((p) => {
-      if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
+      if (statusFilter === 'NOT_SENT') {
+        if (p.status !== 'FAILED' && p.status !== 'PARTIAL') return false;
+      } else if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       if (channelFilter !== 'ALL' && !p.variants.some((v) => v.channel_id === channelFilter)) {
         return false;
       }
@@ -228,7 +247,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
             <option value="IN_REVIEW">In review</option>
             <option value="DRAFT">Draft</option>
             <option value="PUBLISHED">Published</option>
-            <option value="FAILED">Failed</option>
+            <option value="NOT_SENT">Failed</option>
           </select>
 
           <select
@@ -244,6 +263,15 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            onClick={onBulkSchedule}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f1f0ea]"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Schedule many
+          </button>
         </div>
       </div>
 
@@ -307,6 +335,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
                         onClick={() => openPostDrawer(post)}
                         className="w-full rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-1.5 text-left transition hover:border-[#0f766e] hover:bg-white"
                       >
+                        <PostThumb asset={coverAsset(post.variants, assetMap)} className="mb-1.5 h-16 w-full rounded-md" />
                         <div className="flex items-center justify-between gap-1">
                           <span className="truncate text-[11px] font-semibold text-[#141413]">
                             {post.title || post.global_content.slice(0, 32)}
@@ -317,13 +346,19 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1">
                           <StatusBadge status={post.status} />
-                          {post.variants.slice(0, 2).map((v) => (
-                            <ProviderPill key={v.id} provider={v.provider} size="xs" />
-                          ))}
-                          {post.variants.length > 2 && (
-                            <span className="text-[11px] text-[#5c5b56]">
-                              +{post.variants.length - 2}
+                          {post.variants.slice(0, 4).map((v) => (
+                            <span
+                              key={v.id}
+                              role="img"
+                              aria-label={PROVIDER_CATALOG[v.provider].shortName}
+                              title={`${PROVIDER_CATALOG[v.provider].shortName} · @${v.channel_username}`}
+                              style={{ color: PROVIDER_CATALOG[v.provider].accentColor }}
+                            >
+                              <ProviderIcon provider={v.provider} />
                             </span>
+                          ))}
+                          {post.variants.length > 4 && (
+                            <span className="text-[11px] text-[#5c5b56]">+{post.variants.length - 4}</span>
                           )}
                         </div>
                       </button>
@@ -342,6 +377,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
               onClick={() => openPostDrawer(post)}
               className="flex cursor-pointer flex-wrap items-center justify-between gap-4 rounded-xl border border-[#e5e4de] bg-white px-4 py-3.5 transition hover:border-[#0f766e]"
             >
+              <PostThumb asset={coverAsset(post.variants, assetMap)} className="h-14 w-14 shrink-0 rounded-lg" />
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={post.status} />
@@ -372,7 +408,7 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
           ))}
           {filteredPosts.length === 0 && (
             <div className="rounded-xl border border-dashed border-[#d4d3cb] bg-white p-10 text-center text-xs text-[#5c5b56]">
-              No scheduled posts yet.
+              {posts.length ? 'No posts match these filters.' : 'No scheduled posts yet.'}
             </div>
           )}
         </div>
@@ -448,6 +484,13 @@ export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenCompo
                         />
                         <StatusBadge status={v.status} />
                       </div>
+                      {v.items.some((i) => i.mediaIds.length > 0) && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {v.items.flatMap((i) => i.mediaIds).map((id, n) => (
+                            <PostThumb key={`${id}-${n}`} asset={assetMap.get(id)} className="h-16 w-16 rounded-md" />
+                          ))}
+                        </div>
+                      )}
                       <p className="mt-2 whitespace-pre-wrap text-xs text-[#141413]">
                         {v.items.map((item) => item.text).join('\n\n')}
                       </p>

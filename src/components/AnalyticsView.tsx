@@ -14,19 +14,22 @@ import {
 } from 'recharts';
 import { Download, RefreshCw } from 'lucide-react';
 import { PROVIDER_CATALOG, type ProviderId } from '@/shared/contracts';
-import type { AnalyticsResponse, SocialChannel } from './types';
+import type { AnalyticsResponse, MediaAsset, SocialChannel } from './types';
+import { PostPerformance } from './PostPerformance';
 import { ProviderPill } from './ProviderBadge';
 
 interface AnalyticsViewProps {
   channels: SocialChannel[];
+  assets: MediaAsset[];
 }
 
-export function AnalyticsView({ channels }: AnalyticsViewProps) {
+export function AnalyticsView({ channels, assets }: AnalyticsViewProps) {
   const [days, setDays] = useState(30);
   const [channelId, setChannelId] = useState<string>('');
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncCount, setSyncCount] = useState(0);
   const autoSynced = useRef(false);
 
   const loadAnalytics = useCallback(() => {
@@ -55,6 +58,7 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
         setSyncError(`Some channels could not be updated. ${names}.`);
       }
       loadAnalytics();
+      setSyncCount((n) => n + 1);
     } catch (err) {
       setSyncError((err instanceof Error && err.message) || 'Could not update the numbers. Please try again.');
     } finally {
@@ -257,6 +261,7 @@ export function AnalyticsView({ channels }: AnalyticsViewProps) {
           </div>
         </>
       )}
+      <PostPerformance days={days} channelId={channelId} assets={assets} version={syncCount} />
     </div>
   );
 }

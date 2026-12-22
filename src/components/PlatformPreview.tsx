@@ -101,6 +101,20 @@ export function PlatformPreview({ channel, form, items, firstComment, title, set
               ))}
             </div>
           )}
+          {form.preview === 'text' && slide.mediaIds.some((id) => assetMap[id]) && (
+            <div className={`grid gap-0.5 bg-[#e5e4de] ${slide.mediaIds.length > 1 ? 'grid-cols-2' : ''}`}>
+              {slide.mediaIds.slice(0, 4).map((id, i) => (
+                <div key={id} className="relative">
+                  <Media asset={assetMap[id]} className="aspect-square w-full bg-[#141413] object-cover" />
+                  {i === 3 && slide.mediaIds.length > 4 && (
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/55 text-lg font-semibold text-white">
+                      +{slide.mediaIds.length - 4}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           <div className="px-3.5 py-3">
             {form.preview === 'feed' && media.length > 1 && (
               <p className="mb-1 text-[11px] text-[#5c5b56]">{media.length} items, scroll sideways to see them</p>

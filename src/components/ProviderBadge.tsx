@@ -1,40 +1,15 @@
 'use client';
 
-import {
-  AtSign,
-  Briefcase,
-  Camera,
-  Cloud,
-  Film,
-  Globe,
-  MessageSquare,
-  PlaySquare,
-  Share2,
-} from 'lucide-react';
 import { PROVIDER_CATALOG, type ProviderId } from '@/shared/contracts';
+import { BRAND_ICONS } from './brandIcons';
 
 export function ProviderIcon({ provider, className = 'h-3.5 w-3.5' }: { provider: ProviderId; className?: string }) {
-  switch (provider) {
-    case 'instagram-standalone':
-    case 'instagram-unified':
-      return <Camera className={className} />;
-    case 'tiktok':
-      return <Film className={className} />;
-    case 'youtube':
-      return <PlaySquare className={className} />;
-    case 'x':
-      return <MessageSquare className={className} />;
-    case 'linkedin':
-      return <Briefcase className={className} />;
-    case 'threads':
-      return <AtSign className={className} />;
-    case 'facebook':
-      return <Globe className={className} />;
-    case 'bluesky':
-      return <Cloud className={className} />;
-    default:
-      return <Share2 className={className} />;
-  }
+  const brand = provider === 'instagram-standalone' || provider === 'instagram-unified' ? 'instagram' : provider;
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={className}>
+      <path d={BRAND_ICONS[brand]} />
+    </svg>
+  );
 }
 
 export function ProviderPill({
@@ -53,10 +28,9 @@ export function ProviderPill({
         size === 'xs' ? 'px-1.5 py-0.5 text-[11px]' : 'px-2 py-0.5 text-xs'
       }`}
     >
-      <span
-        className="inline-block h-2 w-2 rounded-full"
-        style={{ backgroundColor: cap?.accentColor ?? '#141413' }}
-      />
+      <span className="shrink-0" style={{ color: cap?.accentColor ?? '#141413' }}>
+        <ProviderIcon provider={provider} className="h-3 w-3" />
+      </span>
       <span>{label ?? cap?.shortName ?? provider}</span>
     </span>
   );

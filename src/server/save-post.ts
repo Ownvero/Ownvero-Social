@@ -38,8 +38,8 @@ export async function savePost(req: NextRequest, existingId?: string) {
     const channelMap = new Map(chRes.rows.map((c) => [c.id, c]));
 
     const mediaIds = [...new Set(input.variants.flatMap((v) => v.items.flatMap((i) => i.mediaIds)))];
-    const mediaRes = await db.query<{ id: string; kind: 'image' | 'video'; bytes: number }>(
-      'SELECT id, kind, bytes FROM media_assets WHERE workspace_id = $1 AND id = ANY($2::text[])',
+    const mediaRes = await db.query<{ id: string; kind: 'image' | 'video'; bytes: number; mime_type: string }>(
+      'SELECT id, kind, bytes, mime_type FROM media_assets WHERE workspace_id = $1 AND id = ANY($2::text[])',
       [guard.ctx.workspace.id, mediaIds]
     );
     const mediaById = Object.fromEntries(mediaRes.rows.map((m) => [m.id, m]));

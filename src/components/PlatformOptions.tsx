@@ -86,6 +86,15 @@ export function PlatformOptions(props: PlatformOptionsProps) {
   if (props.provider === 'instagram-unified' || props.provider === 'instagram-standalone') {
     return <InstagramOptions {...props} />;
   }
+  // Facebook and TikTok take no description for photos.
+  const takesAltText = ['x', 'linkedin', 'threads', 'bluesky'].includes(props.provider);
+  if (takesAltText && props.attachedKinds.length === 1 && props.attachedKinds[0] === 'image') {
+    return (
+      <section aria-label="Photo options" className="mt-4 rounded-lg border border-[#e5e4de] p-3">
+        <AltTextField settings={props.settings} onChange={props.onChange} />
+      </section>
+    );
+  }
   return null;
 }
 
@@ -230,6 +239,20 @@ function ThumbnailPicker({ asset, onPick }: { asset?: MediaAsset; onPick: (asset
   );
 }
 
+function AltTextField({ settings, onChange }: Pick<PlatformOptionsProps, 'settings' | 'onChange'>) {
+  return (
+    <Field label="Alt text" hint="Describes the photo for people using a screen reader.">
+      <input
+        type="text"
+        maxLength={1000}
+        value={settings.altText ?? ''}
+        onChange={(e) => onChange({ altText: e.target.value })}
+        className={inputClass}
+      />
+    </Field>
+  );
+}
+
 function InstagramOptions({ format, settings, attachedKinds, onChange }: PlatformOptionsProps) {
   if (format === 'STORY') return null;
   const isReel = format === 'REEL' || (format === 'POST' && attachedKinds.length === 1 && attachedKinds[0] === 'video');
@@ -243,17 +266,7 @@ function InstagramOptions({ format, settings, attachedKinds, onChange }: Platfor
           onChange={(collaborators) => onChange({ collaborators })}
         />
       </Field>
-      {isSingleImage && (
-        <Field label="Alt text" hint="Describes the photo for people using a screen reader.">
-          <input
-            type="text"
-            maxLength={1000}
-            value={settings.altText ?? ''}
-            onChange={(e) => onChange({ altText: e.target.value })}
-            className={inputClass}
-          />
-        </Field>
-      )}
+      {isSingleImage && <AltTextField settings={settings} onChange={onChange} />}
       {isReel && (
         <>
           <Field label="Cover frame (seconds into the video)">

@@ -35,6 +35,8 @@ import { PlugsAndApprovalsView } from './PlugsAndApprovalsView';
 import { SettingsView } from './SettingsView';
 import type { Notice } from './publishNotice';
 import { ComposerModal } from './ComposerModal';
+import { BulkScheduleModal } from './BulkScheduleModal';
+import { PROVIDER_CATALOG } from '@/shared/contracts';
 
 export type StudioTab =
   | 'calendar'
@@ -60,6 +62,8 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   const [composerPrefill, setComposerPrefill] = useState<ComposerPrefill | null>(null);
   const [oauthNotice, setOauthNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [publishNotice, setPublishNotice] = useState<Notice | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [showFailed, setShowFailed] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -151,6 +155,27 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
     router.push('/login');
   }
 
+  const weekAgo = Date.now() - 7 * 86_400_000;
+  const failedPosts = posts.filter(
+    (p) =>
+      (p.status === 'FAILED' || p.status === 'PARTIAL') &&
+      new Date(p.scheduled_at ?? p.created_at).getTime() > weekAgo
+  ).length;
+  // Instagram's direct login and Threads renew themselves, and Facebook Page logins do not run out.
+  const endingLogins = channels.filter(
+    (c) =>
+      c.connection_mode === 'live' &&
+      (c.status === 'REFRESH_REQUIRED' ||
+        ((c.provider === 'instagram-unified' || c.provider === 'linkedin') &&
+          c.token_expires_at !== null &&
+          new Date(c.token_expires_at).getTime() < Date.now() + 10 * 86_400_000))
+  );
+
+  function openTab(id: StudioTab) {
+    setShowFailed(0);
+    setTab(id);
+  }
+
   const pendingApprovals = posts.filter((p) => p.status === 'IN_REVIEW').length;
 
   const navItems: Array<{ id: StudioTab; label: string; icon: typeof Calendar; badge?: number }> = [
@@ -226,7 +251,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => openTab(item.id)}
                 className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] font-medium transition ${
                   active
                     ? 'bg-[#141413] text-white'
@@ -305,7 +330,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => openTab(item.id)}
               className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium ${
                 tab === item.id ? 'bg-[#141413] text-white' : 'text-[#4a4a46]'
               }`}
@@ -331,10 +356,47 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               </button>
             </div>
           )}
+          {(failedPosts > 0 || endingLogins.length > 0) && (
+            <div className="mb-4 space-y-2">
+              {failedPosts > 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  <span>
+                    {failedPosts === 1 ? '1 post' : `${failedPosts} posts`} from the last 7 days did not go out
+                    everywhere.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowFailed((n) => n + 1);
+                      setTab('calendar');
+                    }}
+                    className="font-medium underline"
+                  >
+                    See why
+                  </button>
+                </div>
+              )}
+              {endingLogins.length > 0 && (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span>
+                    Reconnect {endingLogins.map((c) => `${PROVIDER_CATALOG[c.provider].shortName} @${c.username}`).join(', ')}{' '}
+                    so posts keep going out. The login has ended or is about to.
+                  </span>
+                  <button type="button" onClick={() => setTab('channels')} className="font-medium underline">
+                    Channels
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {tab === 'calendar' && (
             <CalendarView
+              key={showFailed}
               posts={posts}
               channels={channels}
+              assets={assets}
+              showFailed={showFailed > 0}
+              onBulkSchedule={() => setBulkOpen(true)}
               onRefresh={loadWorkspaceData}
               onNotice={setPublishNotice}
               onOpenComposer={(dateIso) => {
@@ -382,7 +444,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
             />
           )}
 
-          {tab === 'analytics' && <AnalyticsView channels={channels} />}
+          {tab === 'analytics' && <AnalyticsView channels={channels} assets={assets} />}
 
           {tab === 'plugs' && (
             <PlugsAndApprovalsView
@@ -403,6 +465,15 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
           )}
         </main>
       </div>
+
+      {bulkOpen && (
+        <BulkScheduleModal
+          channels={channels}
+          assets={assets}
+          onClose={() => setBulkOpen(false)}
+          onSaved={() => void loadWorkspaceData()}
+        />
+      )}
 
       <ComposerModal
         open={composerOpen}

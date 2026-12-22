@@ -7,10 +7,9 @@ import { createUserWithWorkspace } from '../src/server/auth';
 import { encryptSecret } from '../src/server/crypto';
 import { createDbClient, runMigrations } from '../src/server/db';
 import { appendUploadChunk, resolveLocalMediaFile, resolveUploadMimeType } from '../src/server/media';
-import { facebookAdapter, youtubeAdapter } from '../src/server/providers/social-adapters';
+import { youtubeAdapter } from '../src/server/providers/social-adapters';
 import { PermanentPublishError, type PublishRequest } from '../src/server/providers/types';
 import { processDueVariants } from '../src/server/scheduler';
-import { validateVariantContent } from '../src/shared/contracts';
 
 const MB = 1024 * 1024;
 const migrations = path.resolve('migrations');
@@ -116,12 +115,6 @@ test('YouTube shows why it refused, and a missing file is not retried', async (t
     youtubeAdapter.publish(request('http://localhost:3000/api/v1/media/file/med_gone.mp4')),
     (e: Error) => e instanceof PermanentPublishError && /no longer on the server/.test(e.message)
   );
-});
-
-test('text-only channels refuse media instead of posting without it', async () => {
-  await assert.rejects(facebookAdapter.publish(request('https://x.test/a.mp4')), PermanentPublishError);
-  const issues = validateVariantContent('facebook', 'POST', [{ id: '1', text: 'hi', mediaIds: ['m'] }]);
-  assert.ok(issues.some((i) => i.severity === 'error'));
 });
 
 test('lease is renewed during a long publish, and permanent errors fail without retrying', async (t) => {

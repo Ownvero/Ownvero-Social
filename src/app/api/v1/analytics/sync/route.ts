@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { getDb } from '@/server/db';
-import { decryptSecret, encryptSecret } from '@/server/crypto';
-import { getProviderAdapter } from '@/server/providers/registry';
+import { getAccessToken } from '@/server/channel-token';
+import { syncPostStats } from '@/server/post-stats';
 import { handleRouteError, ok, requireAuth } from '@/server/http';
 import { ANALYTICS_METRICS } from '@/server/domain/analytics';
 import type { ProviderId } from '@/shared/contracts';
@@ -9,8 +9,8 @@ import type { ProviderId } from '@/shared/contracts';
 export const dynamic = 'force-dynamic';
 
 /**
- * Fetches live account statistics from connected TikTok, YouTube, and Instagram channels
- * and stores today's daily snapshot in `channel_analytics_daily`.
+ * Reads the numbers for recent posts on every live channel, and account totals where the platform has
+ * them (TikTok, YouTube, Instagram), which are stored as today's reading in `channel_analytics_daily`.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -44,41 +44,25 @@ export async function POST(req: NextRequest) {
       error?: string;
     }> = [];
 
+    const report = (ch: { id: string; provider: ProviderId }, error: string) =>
+      synced.push({ channelId: ch.id, provider: ch.provider, followers: 0, impressions: 0, engagements: 0, error });
+
     for (const ch of chRes.rows) {
+      let accessToken: string;
+      try {
+        accessToken = await getAccessToken(db, ch);
+      } catch {
+        report(ch, 'its login could not be renewed. Reconnect it on the Channels page');
+        continue;
+      }
+      try {
+        await syncPostStats(db, { id: ch.id, provider: ch.provider, workspaceId: guard.ctx.workspace.id, accessToken });
+      } catch (err) {
+        console.error(`[analytics] ${ch.provider} post stats failed:`, err instanceof Error ? err.message : err);
+        report(ch, 'the numbers for its posts could not be read. If this keeps happening, reconnect it on the Channels page');
+      }
       if (!ANALYTICS_METRICS[ch.provider]) continue;
       try {
-        let accessToken = decryptSecret(ch.access_token_enc);
-
-        // Refresh token if near expiry
-        if (
-          ch.token_expires_at &&
-          new Date(ch.token_expires_at).getTime() < Date.now() + 10 * 60_000 &&
-          ch.refresh_token_enc
-        ) {
-          const adapter = getProviderAdapter(ch.provider);
-          if (adapter.refreshToken) {
-            const refreshed = await adapter.refreshToken(decryptSecret(ch.refresh_token_enc), accessToken);
-            accessToken = refreshed.accessToken;
-            const nextExp = refreshed.expiresInSeconds
-              ? new Date(Date.now() + refreshed.expiresInSeconds * 1000).toISOString()
-              : null;
-            await db.query(
-              `UPDATE social_channels
-               SET access_token_enc = $1,
-                   refresh_token_enc = COALESCE($2, refresh_token_enc),
-                   token_expires_at = COALESCE($3::timestamptz, token_expires_at),
-                   updated_at = NOW()
-               WHERE id = $4`,
-              [
-                encryptSecret(refreshed.accessToken),
-                refreshed.refreshToken ? encryptSecret(refreshed.refreshToken) : null,
-                nextExp,
-                ch.id,
-              ]
-            );
-          }
-        }
-
         let followers = 0;
         let impressions = 0;
         let reach = 0;
@@ -144,14 +128,7 @@ export async function POST(req: NextRequest) {
         await db.query('UPDATE social_channels SET last_synced_at = NOW() WHERE id = $1', [ch.id]);
         synced.push({ channelId: ch.id, provider: ch.provider, followers, impressions, engagements });
       } catch (err) {
-        synced.push({
-          channelId: ch.id,
-          provider: ch.provider,
-          followers: 0,
-          impressions: 0,
-          engagements: 0,
-          error: err instanceof Error ? err.message : 'Sync failed',
-        });
+        report(ch, err instanceof Error ? err.message : 'Sync failed');
       }
     }
 

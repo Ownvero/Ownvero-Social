@@ -234,6 +234,8 @@ export async function deleteStoredMedia(driver: string, storageKey: string): Pro
 export interface UploadSource {
   size: number;
   read(start: number, end: number): Promise<Uint8Array<ArrayBuffer>>;
+  /** The whole file, streamed from disk when sent. Only valid until close. */
+  blob(): Promise<Blob>;
   close(): Promise<void>;
 }
 
@@ -247,13 +249,13 @@ export async function openMediaForUpload(publicUrl: string): Promise<UploadSourc
     const resolved = resolveLocalMediaFile(localKey);
     if (!resolved) {
       throw new PermanentPublishError(
-        'The video file is no longer on the server (it was removed when the server restarted). Upload it again and create a new post.'
+        'The media file is no longer on the server (it was removed when the server restarted). Upload it again and create a new post.'
       );
     }
     filePath = resolved.filePath;
   } else {
     const res = await fetch(publicUrl);
-    if (!res.ok || !res.body) throw new Error(`Could not read the stored video (${res.status}).`);
+    if (!res.ok || !res.body) throw new Error(`Could not read the stored file (${res.status}).`);
     filePath = path.join(os.tmpdir(), `${randomId('spool')}.bin`);
     temporary = true;
     try {
@@ -276,11 +278,12 @@ export async function openMediaForUpload(publicUrl: string): Promise<UploadSourc
       let filled = 0;
       while (filled < out.byteLength) {
         const { bytesRead } = await handle.read(out, filled, out.byteLength - filled, start + filled);
-        if (bytesRead === 0) throw new Error('The video file ended unexpectedly.');
+        if (bytesRead === 0) throw new Error('The media file ended unexpectedly.');
         filled += bytesRead;
       }
       return out;
     },
+    blob: () => fs.openAsBlob(/*turbopackIgnore: true*/ filePath),
     async close() {
       await handle.close();
       if (temporary) fs.rmSync(filePath, { force: true });

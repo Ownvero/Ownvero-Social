@@ -232,7 +232,7 @@ export function ComposerModal({
         ? 'Caption'
         : null,
     firstComment: activeForm ? activeForm.firstComment : channelForms.some((f) => f.firstComment),
-    media: activeForm ? activeForm.media !== 'none' : channelForms.some((f) => f.media !== 'none'),
+    media: activeForm !== null || channelForms.length > 0,
     videoOnly: activeForm ? activeForm.media === 'video' : false,
     multiple: activeForm ? activeForm.maxFiles > 1 : true,
     thread: activeChannel

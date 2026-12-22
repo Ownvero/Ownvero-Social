@@ -1,4 +1,4 @@
-import { TEXT_ONLY_PROVIDERS, type PostFormat, type ProviderId } from './contracts';
+import type { PostFormat, ProviderId } from './contracts';
 
 const MB = 1024 * 1024;
 
@@ -12,10 +12,18 @@ export interface PostForm {
   /** Null when the platform takes no text for this format. */
   captionLabel: string | null;
   firstComment: boolean;
-  media: 'video' | 'any' | 'none';
+  media: 'video' | 'any';
   minFiles: number;
   maxFiles: number;
   maxVideoBytes: number | null;
+  /** File types the platform accepts, when it is stricter than this app. */
+  photoTypes?: readonly string[];
+  videoTypes?: readonly string[];
+  /** Only set where the platform fetches the original. Elsewhere large photos are shrunk to fit. */
+  maxPhotoBytes?: number;
+  /** A video, or a GIF, cannot be combined with other files. */
+  videoAlone?: boolean;
+  gifAlone?: boolean;
   preview: 'vertical' | 'youtube' | 'feed' | 'text';
   note: string | null;
 }
@@ -103,18 +111,74 @@ export function getPostForm(provider: ProviderId, format: PostFormat): PostForm 
     }
   }
 
-  return {
+  const base = {
     formatLabel: format.charAt(0) + format.slice(1).toLowerCase(),
     title: false,
     captionLabel: 'Post text',
     firstComment: provider === 'x',
-    media: TEXT_ONLY_PROVIDERS.has(provider) ? 'none' : 'any',
-    minFiles: 0,
-    maxFiles: 0,
-    maxVideoBytes: null,
+    media: 'any',
+    minFiles: format === 'CAROUSEL' ? 2 : 0,
     preview: 'text',
-    note: 'Text only for now. Photos and videos are not supported here yet.',
-  };
+  } as const;
+  switch (provider) {
+    case 'x':
+      return {
+        ...base,
+        maxFiles: 4,
+        maxVideoBytes: 512 * MB,
+        videoAlone: true,
+        gifAlone: true,
+        note: 'Text on its own, or with up to 4 photos, 1 GIF or 1 video (up to 512 MB).',
+      };
+    case 'linkedin':
+      return {
+        ...base,
+        maxFiles: 20,
+        maxVideoBytes: 500 * MB,
+        videoTypes: ['video/mp4'],
+        videoAlone: true,
+        note: 'Text on its own, or with up to 20 photos or 1 MP4 video (up to 500 MB).',
+      };
+    case 'threads':
+      return {
+        ...base,
+        maxFiles: 20,
+        maxVideoBytes: 1000 * MB,
+        maxPhotoBytes: 8 * MB,
+        photoTypes: ['image/jpeg', 'image/png'],
+        videoTypes: ['video/mp4', 'video/quicktime'],
+        note: 'Up to 20 photos and videos. Photos must be JPEG or PNG, and videos up to 5 minutes.',
+      };
+    case 'facebook':
+      if (format === 'REEL') {
+        return {
+          ...base,
+          captionLabel: 'Description',
+          media: 'video',
+          minFiles: 1,
+          maxFiles: 1,
+          maxVideoBytes: null,
+          preview: 'vertical',
+          note: 'Facebook Reels are vertical videos of 3 to 90 seconds.',
+        };
+      }
+      return {
+        ...base,
+        maxFiles: 10,
+        maxVideoBytes: null,
+        videoAlone: true,
+        note: 'Text on its own, or with up to 10 photos or 1 video.',
+      };
+    default:
+      return {
+        ...base,
+        maxFiles: 4,
+        maxVideoBytes: 300_000_000,
+        videoTypes: ['video/mp4'],
+        videoAlone: true,
+        note: 'Text on its own, or with up to 4 photos or 1 MP4 video.',
+      };
+  }
 }
 
 export const YOUTUBE_TITLE_MAX = 100;

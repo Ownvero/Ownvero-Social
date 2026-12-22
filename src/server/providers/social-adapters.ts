@@ -11,7 +11,13 @@ import {
   type SocialProviderAdapter,
 } from './types';
 import { openMediaForUpload, type UploadSource } from '../media';
-import { PROVIDER_CATALOG } from '@/shared/contracts';
+import {
+  publishToBluesky,
+  publishToFacebook,
+  publishToLinkedIn,
+  publishToThreads,
+  publishToX,
+} from './publish-media';
 
 function envPair(a: string, b: string) {
   return {
@@ -21,15 +27,6 @@ function envPair(a: string, b: string) {
       (v): v is string => Boolean(v)
     ),
   };
-}
-
-/** Text-only adapters must never quietly publish a post without the media the user attached. */
-function rejectMedia(provider: keyof typeof PROVIDER_CATALOG, input: PublishRequest): void {
-  if (input.items.some((item) => item.mediaIds.length > 0)) {
-    throw new PermanentPublishError(
-      `Images and videos are not supported for ${PROVIDER_CATALOG[provider].shortName} yet, so nothing was posted.`
-    );
-  }
 }
 
 const YOUTUBE_CHUNK_BYTES = 4 * 1024 * 1024; // must be a multiple of 256 KB
@@ -476,6 +473,8 @@ export const youtubeAdapter: SocialProviderAdapter = {
   },
 };
 
+const X_SCOPES = 'tweet.read tweet.write users.read media offline.access';
+
 export const xAdapter: SocialProviderAdapter = {
   id: 'x',
   isConfigured: () => envPair('X_CLIENT_ID', 'X_CLIENT_SECRET').missing.length === 0,
@@ -487,7 +486,7 @@ export const xAdapter: SocialProviderAdapter = {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', id);
     url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
-    url.searchParams.set('scope', 'tweet.read tweet.write users.read offline.access');
+    url.searchParams.set('scope', X_SCOPES);
     url.searchParams.set('state', state);
     url.searchParams.set('code_challenge', codeChallenge);
     url.searchParams.set('code_challenge_method', 'S256');
@@ -496,7 +495,7 @@ export const xAdapter: SocialProviderAdapter = {
   async exchangeCode({ origin, code, codeVerifier }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('X_CLIENT_ID', 'X_CLIENT_SECRET');
     const basic = Buffer.from(`${id}:${secret}`).toString('base64');
-    const tok = await fetchJsonOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number }>(
+    const tok = await fetchJsonOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number; scope?: string }>(
       'https://api.x.com/2/oauth2/token',
       {
         method: 'POST',
@@ -526,7 +525,7 @@ export const xAdapter: SocialProviderAdapter = {
       accessToken: tok.access_token,
       refreshToken: tok.refresh_token,
       expiresInSeconds: tok.expires_in ?? 7200,
-      scopes: ['tweet.read', 'tweet.write', 'users.read', 'offline.access'],
+      scopes: (tok.scope || X_SCOPES).split(' '),
     };
   },
   async refreshToken(refreshToken: string) {
@@ -552,52 +551,7 @@ export const xAdapter: SocialProviderAdapter = {
       expiresInSeconds: tok.expires_in ?? 7200,
     };
   },
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    rejectMedia('x', input);
-    let previousId: string | undefined;
-    const ids: string[] = [];
-
-    for (const slide of input.items) {
-      const body: Record<string, unknown> = { text: slide.text };
-      if (previousId) {
-        body.reply = { in_reply_to_tweet_id: previousId };
-      }
-      const created = await fetchJsonOrThrow<{ data: { id: string } }>('https://api.x.com/2/tweets', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${input.accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-      });
-      previousId = created.data.id;
-      ids.push(created.data.id);
-    }
-
-    let firstCommentExternalId: string | undefined;
-    if (input.firstComment?.trim() && previousId) {
-      const reply = await fetchJsonOrThrow<{ data: { id: string } }>('https://api.x.com/2/tweets', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${input.accessToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          text: input.firstComment.trim(),
-          reply: { in_reply_to_tweet_id: previousId },
-        }),
-      });
-      firstCommentExternalId = reply.data.id;
-    }
-
-    const rootId = ids[0]!;
-    return {
-      externalPostId: rootId,
-      externalUrl: `https://x.com/${input.username}/status/${rootId}`,
-      firstCommentExternalId,
-      extraPostIds: ids.slice(1),
-    };
-  },
+  publish: publishToX,
 };
 
 export const linkedinAdapter: SocialProviderAdapter = {
@@ -646,40 +600,16 @@ export const linkedinAdapter: SocialProviderAdapter = {
       scopes: ['openid', 'profile', 'w_member_social'],
     };
   },
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    rejectMedia('linkedin', input);
-    const slide = input.items[0];
-    if (!slide) throw new Error('LinkedIn post requires text.');
-    const res = await fetch('https://api.linkedin.com/rest/posts', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${input.accessToken}`,
-        'Content-Type': 'application/json',
-        'X-Restli-Protocol-Version': '2.0.0',
-        'LinkedIn-Version': '202501',
-      },
-      body: JSON.stringify({
-        author: `urn:li:person:${input.externalAccountId}`,
-        commentary: slide.text,
-        visibility: 'PUBLIC',
-        distribution: {
-          feedDistribution: 'MAIN_FEED',
-          targetEntities: [],
-          thirdPartyDistributionChannels: [],
-        },
-        lifecycleState: 'PUBLISHED',
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`LinkedIn publish failed (${res.status}): ${await res.text()}`);
-    }
-    const postUrn = res.headers.get('x-restli-id') || `urn:li:share:${Date.now()}`;
-    return {
-      externalPostId: postUrn,
-      externalUrl: `https://www.linkedin.com/feed/update/${encodeURIComponent(postUrn)}`,
-    };
-  },
+  publish: publishToLinkedIn,
 };
+
+/** manage_replies is what lets a post with several parts continue as replies to its first part. */
+const THREADS_SCOPES = [
+  'threads_basic',
+  'threads_content_publish',
+  'threads_manage_replies',
+  'threads_manage_insights',
+];
 
 export const threadsAdapter: SocialProviderAdapter = {
   id: 'threads',
@@ -691,14 +621,14 @@ export const threadsAdapter: SocialProviderAdapter = {
     const url = new URL('https://threads.net/oauth/authorize');
     url.searchParams.set('client_id', id);
     url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
-    url.searchParams.set('scope', 'threads_basic,threads_content_publish,threads_manage_insights');
+    url.searchParams.set('scope', THREADS_SCOPES.join(','));
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('state', state);
     return url.toString();
   },
   async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('THREADS_APP_ID', 'THREADS_APP_SECRET');
-    const tok = await fetchJsonOrThrow<{ access_token: string; user_id: string }>(
+    const short = await fetchJsonOrThrow<{ access_token: string }>(
       'https://graph.threads.net/oauth/access_token',
       {
         method: 'POST',
@@ -712,6 +642,12 @@ export const threadsAdapter: SocialProviderAdapter = {
         }).toString(),
       }
     );
+    // The first token only lasts an hour, which would break anything scheduled for later.
+    const longUrl = new URL('https://graph.threads.net/access_token');
+    longUrl.searchParams.set('grant_type', 'th_exchange_token');
+    longUrl.searchParams.set('client_secret', secret);
+    longUrl.searchParams.set('access_token', short.access_token);
+    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(longUrl.toString());
     const me = await fetchJsonOrThrow<{ id: string; username: string; name?: string; threads_profile_picture_url?: string }>(
       `https://graph.threads.net/v1.0/me?fields=id,username,name,threads_profile_picture_url&access_token=${encodeURIComponent(tok.access_token)}`
     );
@@ -722,45 +658,23 @@ export const threadsAdapter: SocialProviderAdapter = {
       avatarUrl: me.threads_profile_picture_url,
       profileUrl: `https://www.threads.net/@${me.username}`,
       accessToken: tok.access_token,
-      expiresInSeconds: 60 * 86400,
-      scopes: ['threads_basic', 'threads_content_publish'],
+      refreshToken: tok.access_token,
+      expiresInSeconds: tok.expires_in ?? 60 * 86400,
+      scopes: THREADS_SCOPES,
     };
   },
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    rejectMedia('threads', input);
-    let replyToId: string | undefined;
-    const ids: string[] = [];
-    for (const slide of input.items) {
-      const container = await fetchJsonOrThrow<{ id: string }>(
-        `https://graph.threads.net/v1.0/${input.externalAccountId}/threads`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            media_type: 'TEXT',
-            text: slide.text,
-            ...(replyToId ? { reply_to_id: replyToId } : {}),
-            access_token: input.accessToken,
-          }),
-        }
-      );
-      const published = await fetchJsonOrThrow<{ id: string }>(
-        `https://graph.threads.net/v1.0/${input.externalAccountId}/threads_publish`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ creation_id: container.id, access_token: input.accessToken }),
-        }
-      );
-      replyToId = published.id;
-      ids.push(published.id);
-    }
+  async refreshToken(_refreshToken: string, currentAccessToken: string) {
+    const url = new URL('https://graph.threads.net/refresh_access_token');
+    url.searchParams.set('grant_type', 'th_refresh_token');
+    url.searchParams.set('access_token', currentAccessToken);
+    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
     return {
-      externalPostId: ids[0]!,
-      externalUrl: `https://www.threads.net/@${input.username}`,
-      extraPostIds: ids.slice(1),
+      accessToken: tok.access_token,
+      refreshToken: tok.access_token,
+      expiresInSeconds: tok.expires_in ?? 60 * 86400,
     };
   },
+  publish: publishToThreads,
 };
 
 export const facebookAdapter: SocialProviderAdapter = {
@@ -784,7 +698,14 @@ export const facebookAdapter: SocialProviderAdapter = {
     tokUrl.searchParams.set('client_secret', secret);
     tokUrl.searchParams.set('redirect_uri', this.getRedirectUri(origin));
     tokUrl.searchParams.set('code', code);
-    const tok = await fetchJsonOrThrow<{ access_token: string }>(tokUrl.toString());
+    const short = await fetchJsonOrThrow<{ access_token: string }>(tokUrl.toString());
+    // Page tokens last as long as the login they came from, and the first login only lasts an hour or two.
+    const longUrl = new URL('https://graph.facebook.com/v22.0/oauth/access_token');
+    longUrl.searchParams.set('grant_type', 'fb_exchange_token');
+    longUrl.searchParams.set('client_id', id);
+    longUrl.searchParams.set('client_secret', secret);
+    longUrl.searchParams.set('fb_exchange_token', short.access_token);
+    const tok = await fetchJsonOrThrow<{ access_token: string }>(longUrl.toString());
     const pages = await fetchJsonOrThrow<{
       data?: Array<{ id: string; name: string; access_token: string }>;
     }>(`https://graph.facebook.com/v22.0/me/accounts?access_token=${encodeURIComponent(tok.access_token)}`);
@@ -800,23 +721,7 @@ export const facebookAdapter: SocialProviderAdapter = {
       scopes: ['pages_manage_posts', 'pages_read_engagement'],
     };
   },
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    rejectMedia('facebook', input);
-    const slide = input.items[0];
-    if (!slide) throw new Error('Facebook post requires text.');
-    const created = await fetchJsonOrThrow<{ id: string }>(
-      `https://graph.facebook.com/v22.0/${input.externalAccountId}/feed`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: slide.text, access_token: input.accessToken }),
-      }
-    );
-    return {
-      externalPostId: created.id,
-      externalUrl: `https://facebook.com/${created.id}`,
-    };
-  },
+  publish: publishToFacebook,
 };
 
 export const blueskyAdapter: SocialProviderAdapter = {
@@ -828,58 +733,7 @@ export const blueskyAdapter: SocialProviderAdapter = {
   async exchangeCode(): Promise<AuthenticatedAccount> {
     throw new Error('Bluesky uses direct handle + App Password sign-in via /api/v1/channels/bluesky.');
   },
-  async publish(input: PublishRequest): Promise<PublishResult> {
-    rejectMedia('bluesky', input);
-    const pds = (input.metadata.serviceUrl as string) || 'https://bsky.social';
-    const session = await fetchJsonOrThrow<{ accessJwt: string; did: string }>(
-      `${pds}/xrpc/com.atproto.server.createSession`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: input.username,
-          password: input.accessToken,
-        }),
-      }
-    );
-    let rootRef: { uri: string; cid: string } | undefined;
-    let parentRef: { uri: string; cid: string } | undefined;
-    const uris: string[] = [];
-    for (const slide of input.items) {
-      const record: Record<string, unknown> = {
-        $type: 'app.bsky.feed.post',
-        text: slide.text.slice(0, 300),
-        createdAt: new Date().toISOString(),
-      };
-      if (rootRef && parentRef) {
-        record.reply = { root: rootRef, parent: parentRef };
-      }
-      const created = await fetchJsonOrThrow<{ uri: string; cid: string }>(
-        `${pds}/xrpc/com.atproto.repo.createRecord`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${session.accessJwt}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            repo: session.did,
-            collection: 'app.bsky.feed.post',
-            record,
-          }),
-        }
-      );
-      if (!rootRef) rootRef = created;
-      parentRef = created;
-      uris.push(created.uri);
-    }
-    const rkey = uris[0]!.split('/').pop() || '';
-    return {
-      externalPostId: uris[0]!,
-      externalUrl: `https://bsky.app/profile/${input.username}/post/${rkey}`,
-      extraPostIds: uris.slice(1),
-    };
-  },
+  publish: publishToBluesky,
 };
 
 export async function authenticateBlueskyCredentials(input: {

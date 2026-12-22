@@ -60,7 +60,9 @@ Uses Facebook Login for Business / Meta Unified Login (compatible with `Ownvero/
 
 ## 5. X / Twitter (OAuth 2.0 PKCE + API v2)
 - Redirect URI: `https://social.example.com/api/v1/oauth/x/callback`
-- Scopes: `tweet.read tweet.write users.read offline.access`
+- Scopes: `tweet.read tweet.write users.read media offline.access`
+- `media` is needed for photos and videos. Channels connected before it was added must be reconnected.
+- X charges the developer account for each API call, and more for posts that contain a link. Post statistics are not read from X for this reason.
 - Env vars: `X_CLIENT_ID`, `X_CLIENT_SECRET`
 
 ## 6. LinkedIn (OpenID Connect + Share on LinkedIn)
@@ -70,7 +72,8 @@ Uses Facebook Login for Business / Meta Unified Login (compatible with `Ownvero/
 
 ## 7. Threads (Meta Threads API)
 - Redirect URI: `https://social.example.com/api/v1/oauth/threads/callback`
-- Scopes: `threads_basic,threads_content_publish,threads_manage_insights`
+- Scopes: `threads_basic,threads_content_publish,threads_manage_replies,threads_manage_insights`
+- Add all four permissions to the Threads use case in the Meta dashboard. `threads_manage_replies` is needed for posts with several parts.
 - Env vars: `THREADS_APP_ID`, `THREADS_APP_SECRET`
 
 ## 8. Bluesky (AT Protocol)
