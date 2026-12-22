@@ -18,10 +18,12 @@ export async function register() {
       const { getDb } = await import('./server/db');
       const { processDueVariants } = await import('./server/scheduler');
       const { renewExpiringLogins } = await import('./server/channel-token');
+      const { refreshStalePostStats } = await import('./server/post-stats');
       const db = await getDb();
       const stats = await processDueVariants(db, { batchSize: 10 });
       totalProcessed += stats.claimed;
       await renewExpiringLogins(db);
+      void refreshStalePostStats(db);
       await db.query(
         `INSERT INTO worker_heartbeats (worker_id, last_seen_at, processed_count, last_error)
          VALUES ($1, NOW(), $2, NULL)

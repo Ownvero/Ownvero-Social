@@ -61,6 +61,7 @@ export default function LoginPage() {
       window.history.replaceState(null, '', inviteToken ? `/login?invite=${encodeURIComponent(inviteToken)}` : '/login');
     }
     setTokens({ verify, reset });
+    if (params.has('create')) setMode('register');
     if (reset) setMode('reset');
     if (verify) setNotice('Sign in to finish confirming your email.');
     if (!inviteToken || reset) return;
@@ -159,13 +160,15 @@ export default function LoginPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-[#f8f8f6] px-4 py-12">
       <main className="w-full max-w-md rounded-xl border border-[#e5e4de] bg-white p-8 shadow-xs">
-        <div className="flex items-center gap-2.5">
+        {/* A full page load, because the front page and the studio share this address. */}
+        {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+        <a href="/" className="flex w-fit items-center gap-2.5">
           <AppIcon size={36} />
-          <div>
-            <p className="text-sm font-semibold text-[#141413]">Ownvero Social</p>
-            <p className="text-xs text-[#5c5b56]">Multi-channel publishing studio</p>
-          </div>
-        </div>
+          <span>
+            <span className="block text-sm font-semibold text-[#141413]">Ownvero Social</span>
+            <span className="block text-xs text-[#5c5b56]">Multi-channel publishing studio</span>
+          </span>
+        </a>
 
         {invite && (
           <div className="mt-6">

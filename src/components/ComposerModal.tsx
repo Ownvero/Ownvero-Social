@@ -32,6 +32,7 @@ import { PlatformOptions } from './PlatformOptions';
 import { PlatformPreview } from './PlatformPreview';
 import { ProviderIcon } from './ProviderBadge';
 import { PAST_TIME_MESSAGE, isPastTime } from './calendarDates';
+import { BestTimes } from './BestTimes';
 import { postToDraft, type ChannelDraftState } from './postToDraft';
 import { noticeFromPublish, type Notice } from './publishNotice';
 import { StoryEditor } from './story/StoryEditor';
@@ -50,8 +51,8 @@ interface ComposerModalProps {
   prefill?: ComposerPrefill | null;
 }
 
-function defaultLocalDatetime(iso?: string): string {
-  const date = iso ? new Date(iso) : new Date(Date.now() + 2 * 3600_000);
+function defaultLocalDatetime(at?: string | Date): string {
+  const date = at ? new Date(at) : new Date(Date.now() + 2 * 3600_000);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
@@ -905,6 +906,16 @@ export function ComposerModal({
                   </select>
                 </div>
               </div>
+              <BestTimes
+                channels={selectedChannels.map((c) => ({
+                  id: c.id,
+                  provider: c.provider,
+                  format: getEffectiveChannelState(c).format,
+                }))}
+                postId={editingPost?.id}
+                value={scheduledLocal}
+                onPick={(time) => setScheduledLocal(defaultLocalDatetime(time))}
+              />
 
               {tags.length > 0 && (
                 <div className="mt-3 flex flex-wrap items-center gap-1.5">

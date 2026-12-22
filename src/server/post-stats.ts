@@ -1,3 +1,4 @@
+import { getAccessToken, type ChannelCredentials } from './channel-token';
 import type { DbClient } from './db';
 import { fetchJsonOrThrow } from './providers/types';
 import type { ProviderId } from '@/shared/contracts';
@@ -211,4 +212,51 @@ export async function syncPostStats(db: DbClient, channel: StatsChannel): Promis
     );
   }
   return stats.size;
+}
+
+const IDLE_MS = 10 * 60_000;
+let nextLook = 0;
+let reading = false;
+
+/**
+ * Reads the numbers of one channel that has not been checked for a day. Best times depend on these,
+ * and would stay empty for anyone who never opens Analytics. Never throws, and the worker does not
+ * wait for it: a platform that is slow to answer must not hold up posts that are due.
+ */
+export async function refreshStalePostStats(db: DbClient, now = Date.now()): Promise<string | null> {
+  if (reading || now < nextLook) return null;
+  reading = true;
+  try {
+    // Marked before reading, so a channel that keeps failing waits its turn like the others.
+    const res = await db.query<ChannelCredentials & { workspace_id: string }>(
+      `UPDATE social_channels SET stats_checked_at = $1::timestamptz
+       WHERE id = (
+         SELECT c.id FROM social_channels c
+         WHERE c.connection_mode = 'live' AND c.status = 'CONNECTED' AND c.provider = ANY($2::text[])
+           AND (c.stats_checked_at IS NULL OR c.stats_checked_at < $1::timestamptz - interval '1 day')
+           AND EXISTS (
+             SELECT 1 FROM post_variants v
+             WHERE v.channel_id = c.id AND v.status = 'PUBLISHED' AND v.published_at > $1::timestamptz - interval '90 days'
+           )
+         ORDER BY c.stats_checked_at NULLS FIRST
+         LIMIT 1
+         FOR UPDATE SKIP LOCKED
+       )
+       RETURNING id, provider, workspace_id, access_token_enc, refresh_token_enc, token_expires_at`,
+      [new Date(now).toISOString(), Object.keys(FETCHERS)]
+    );
+    const ch = res.rows[0];
+    if (!ch) {
+      nextLook = now + IDLE_MS;
+      return null;
+    }
+    const accessToken = await getAccessToken(db, ch);
+    await syncPostStats(db, { id: ch.id, provider: ch.provider, workspaceId: ch.workspace_id, accessToken });
+    return ch.id;
+  } catch (err) {
+    console.error('[stats] a channel could not be read:', err instanceof Error ? err.message : err);
+    return null;
+  } finally {
+    reading = false;
+  }
 }

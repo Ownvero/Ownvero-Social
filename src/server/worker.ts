@@ -2,6 +2,7 @@ import 'dotenv/config';
 import os from 'node:os';
 import { createDbClient, runMigrations } from './db';
 import { renewExpiringLogins } from './channel-token';
+import { refreshStalePostStats } from './post-stats';
 import { processDueVariants } from './scheduler';
 
 const WORKER_ID = `worker-${os.hostname()}-${process.pid}`;
@@ -27,6 +28,7 @@ async function main() {
       const stats = await processDueVariants(db, { batchSize: 15 });
       totalProcessed += stats.claimed;
       await renewExpiringLogins(db);
+      void refreshStalePostStats(db);
       if (stats.claimed > 0) {
         console.log(
           `[ownvero-worker] processed=${stats.claimed} published=${stats.published} retried=${stats.retried} failed=${stats.failed}`

@@ -4,7 +4,7 @@ import { createUserWithWorkspace } from '../src/server/auth';
 import { getAccessToken, renewExpiringLogins } from '../src/server/channel-token';
 import { decryptSecret, encryptSecret } from '../src/server/crypto';
 import { createDbClient, runMigrations } from '../src/server/db';
-import { syncPostStats } from '../src/server/post-stats';
+import { refreshStalePostStats, syncPostStats } from '../src/server/post-stats';
 import type { ProviderId } from '../src/shared/contracts';
 
 const POSTS: Array<[ProviderId, string]> = [
@@ -84,6 +84,22 @@ test('reads numbers per platform, keeps the last known value, and renews long lo
     igFails = true;
     await sync('instagram-unified');
     assert.deepEqual(await read('ig1'), [40, 8, 2, 3]);
+
+    // In the background: each channel once a day, one at a time, and a failing one does not block the rest.
+    igFails = false;
+    await db.query(`UPDATE social_channels SET token_expires_at = NOW() + interval '60 days' WHERE id <> 'threads'`);
+    await db.query('DELETE FROM post_metrics');
+    const start = Date.now();
+    const seen: Array<string | null> = [];
+    for (let i = 0; i < 7; i++) seen.push(await refreshStalePostStats(db, start));
+    assert.deepEqual(seen.slice(0, 6).sort(), ['bluesky', 'facebook', 'instagram-unified', 'threads', 'tiktok', 'youtube']);
+    assert.equal(seen[6], null);
+    assert.deepEqual(await read('ig1'), [40, 7, 2, 3]);
+    assert.equal(await refreshStalePostStats(db, start + 3_600_000), null);
+    await db.query(`UPDATE social_channels SET access_token_enc = 'broken' WHERE id = 'youtube'`);
+    const nextDay = new Set<string | null>();
+    for (let i = 0; i < 6; i++) nextDay.add(await refreshStalePostStats(db, start + 25 * 3_600_000));
+    assert.equal(nextDay.size, 6); // Five channels, and null for the broken one.
 
     assert.equal(await renewExpiringLogins(db), 1);
     assert.equal(await renewExpiringLogins(db), 0); // At most once an hour.

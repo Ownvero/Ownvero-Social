@@ -112,3 +112,17 @@ test('post numbers, and a clear warning when a post did not go out', async ({ pa
   expect(results.violations.map((v) => `${v.id}: ${v.nodes[0]?.html}`)).toEqual([]);
   if (shots) await page.screenshot({ path: `${shots}/ev-analytics.png`, fullPage: true });
 });
+
+test('a suggested time fills in the schedule', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New Post' }).click();
+  const composer = page.getByRole('dialog', { name: 'Create and schedule post' });
+  const times = composer.getByRole('group', { name: 'Best times' });
+  await expect(times.getByRole('button')).toHaveCount(3);
+  await expect(times).toContainText('General advice');
+  await times.getByRole('button').nth(1).click();
+  await expect(times.getByRole('button').nth(1)).toHaveAttribute('aria-pressed', 'true');
+  const value = await composer.getByLabel('Schedule', { exact: true }).inputValue();
+  expect(new Date(value).getTime()).toBeGreaterThan(Date.now());
+  expect(value).toMatch(/:00$/);
+});
