@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { randomId } from '@/server/crypto';
 import { hasMinRole, recordAuditLog } from '@/server/auth';
-import { processDueVariants } from '@/server/scheduler';
+import { publishPostNow } from '@/server/scheduler';
 import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
@@ -58,7 +58,7 @@ export async function PATCH(
                next_attempt_at = $1::timestamptz,
                status = CASE WHEN status IN ('DRAFT', 'FAILED') THEN 'QUEUED' ELSE status END,
                updated_at = NOW()
-           WHERE post_id = $2 AND status != 'PUBLISHED'`,
+           WHERE post_id = $2 AND status NOT IN ('PUBLISHED', 'PUBLISHING')`,
           [body.scheduledAt, id]
         );
       });
@@ -137,12 +137,11 @@ export async function PATCH(
           `UPDATE post_variants
            SET status = 'QUEUED', scheduled_at = $1::timestamptz, next_attempt_at = $1::timestamptz,
                attempt_count = 0, last_error = NULL, updated_at = NOW()
-           WHERE post_id = $2 AND status != 'PUBLISHED'`,
+           WHERE post_id = $2 AND status NOT IN ('PUBLISHED', 'PUBLISHING')`,
           [nowIso, id]
         );
       });
-      const summary = await processDueVariants(db, { batchSize: 10 });
-      return ok({ id, summary });
+      return ok({ id, publish: await publishPostNow(db, id) });
     }
 
     await db.query(

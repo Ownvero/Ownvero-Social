@@ -9,8 +9,11 @@ export async function register() {
   const pollMs = Math.max(5000, Number(process.env.WORKER_POLL_MS || 15000));
   const workerId = `inline-worker-${process.pid}`;
   let totalProcessed = 0;
+  let busy = false;
 
   const tick = async () => {
+    if (busy) return;
+    busy = true;
     try {
       const { getDb } = await import('./server/db');
       const { processDueVariants } = await import('./server/scheduler');
@@ -26,6 +29,8 @@ export async function register() {
       );
     } catch (err) {
       console.error('[ownvero-inline-worker] tick error:', err instanceof Error ? err.message : err);
+    } finally {
+      busy = false;
     }
   };
 

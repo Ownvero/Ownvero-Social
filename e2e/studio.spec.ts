@@ -58,4 +58,35 @@ test.describe('Ownvero Social Publishing Studio E2E', () => {
     );
     expect(criticalViolations).toEqual([]);
   });
+
+  test('uploading a video keeps the draft, and it can then be published to YouTube', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'New Post' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Create and schedule post' });
+    for (const chip of await dialog.getByRole('button', { name: /· @/ }).all()) {
+      const isYouTube = (await chip.innerText()).startsWith('YouTube');
+      if (!isYouTube) await chip.click();
+    }
+    const caption = dialog.locator('textarea').first();
+    await caption.fill('My upload test');
+
+    // Larger than one chunk, so this covers the multi-request path.
+    await dialog.locator('input[type=file]').setInputFiles({
+      name: 'clip.mov',
+      mimeType: 'video/quicktime',
+      buffer: Buffer.alloc(9 * 1024 * 1024, 7),
+    });
+    await expect(dialog.getByRole('button', { name: 'Upload Video / Image' })).toBeEnabled();
+    await page.waitForLoadState('networkidle');
+    await expect(caption).toHaveValue('My upload test');
+    await expect(dialog.locator('video').first()).toBeAttached();
+
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.url().endsWith('/api/v1/posts') && r.method() === 'POST'),
+      dialog.getByRole('button', { name: 'Publish Now' }).click(),
+    ]);
+    expect(request.postDataJSON().variants).toHaveLength(1);
+    expect(request.postDataJSON().variants[0].items[0].mediaIds).toHaveLength(1);
+    await expect(page.getByRole('status').filter({ hasText: 'Published.' })).toBeVisible();
+  });
 });

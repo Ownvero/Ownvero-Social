@@ -54,6 +54,9 @@ export interface PublishResult {
   extraPostIds?: string[];
 }
 
+/** Retrying cannot help (missing file, rejected content, revoked access), so fail right away. */
+export class PermanentPublishError extends Error {}
+
 export interface SocialProviderAdapter {
   readonly id: ProviderId;
   isConfigured(): boolean;

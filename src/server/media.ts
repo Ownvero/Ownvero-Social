@@ -1,8 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES } from '@/shared/contracts';
 import { getAppOrigin } from './db';
 import { randomId } from './crypto';
+import { PermanentPublishError } from './providers/types';
 
 const ALLOWED_MIME_TYPES: Record<string, { ext: string; kind: 'image' | 'video' }> = {
   'image/jpeg': { ext: '.jpg', kind: 'image' },
@@ -14,7 +19,40 @@ const ALLOWED_MIME_TYPES: Record<string, { ext: string; kind: 'image' | 'video' 
   'video/webm': { ext: '.webm', kind: 'video' },
 };
 
-const MAX_UPLOAD_BYTES = 250 * 1024 * 1024; // 250 MB
+const MIME_BY_EXTENSION: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+};
+
+const STALE_PART_MS = 24 * 60 * 60_000;
+
+/** A client mistake (bad type, bad size, bad offset) as opposed to a server failure. */
+export class MediaInputError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400
+  ) {
+    super(message);
+  }
+}
+
+/** Browsers send an empty or non-standard type for some files, so fall back to the extension. */
+export function resolveUploadMimeType(filename: string, reported: string): string {
+  const type = reported.toLowerCase().split(';')[0]!.trim();
+  if (ALLOWED_MIME_TYPES[type]) return type;
+  const byExtension = MIME_BY_EXTENSION[path.extname(filename).toLowerCase()];
+  if (byExtension) return byExtension;
+  throw new MediaInputError(
+    `Unsupported media type "${type || path.extname(filename) || 'unknown'}". Allowed: JPEG, PNG, WebP, GIF, MP4, MOV, WebM.`
+  );
+}
 
 export function getLocalMediaDir(): string {
   const dir = path.resolve(process.cwd(), '.data', 'media');
@@ -29,76 +67,220 @@ export function sanitizeFilename(name: string): string {
     .slice(0, 100) || 'asset';
 }
 
-export async function storeMediaBuffer(input: {
-  workspaceId: string;
-  filename: string;
-  mimeType: string;
-  buffer: Buffer;
-}): Promise<{
+export interface StoredMedia {
   id: string;
   kind: 'image' | 'video';
+  mimeType: string;
   storageDriver: 'local' | 's3';
   storageKey: string;
   publicUrl: string;
   bytes: number;
   filename: string;
-}> {
-  const meta = ALLOWED_MIME_TYPES[input.mimeType.toLowerCase()];
-  if (!meta) {
-    throw new Error(
-      `Unsupported media type "${input.mimeType}". Allowed: JPEG, PNG, WebP, GIF, MP4, MOV, WebM.`
-    );
-  }
-  if (input.buffer.byteLength === 0 || input.buffer.byteLength > MAX_UPLOAD_BYTES) {
-    throw new Error(`File size must be between 1 byte and ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.`);
-  }
+}
 
-  const id = randomId('med');
-  const safeName = sanitizeFilename(input.filename);
-  const storageKey = `${input.workspaceId}/${id}${meta.ext}`;
-
-  const s3Bucket = process.env.S3_BUCKET?.trim();
-  const s3AccessKey = process.env.S3_ACCESS_KEY_ID?.trim();
-  const s3SecretKey = process.env.S3_SECRET_ACCESS_KEY?.trim();
-
-  if (s3Bucket && s3AccessKey && s3SecretKey) {
-    const client = new S3Client({
+function getS3(): { client: S3Client; bucket: string } | null {
+  const bucket = process.env.S3_BUCKET?.trim();
+  const accessKeyId = process.env.S3_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.S3_SECRET_ACCESS_KEY?.trim();
+  if (!bucket || !accessKeyId || !secretAccessKey) return null;
+  return {
+    bucket,
+    client: new S3Client({
       region: process.env.S3_REGION || 'auto',
       endpoint: process.env.S3_ENDPOINT || undefined,
-      credentials: { accessKeyId: s3AccessKey, secretAccessKey: s3SecretKey },
-    });
-    await client.send(
+      credentials: { accessKeyId, secretAccessKey },
+    }),
+  };
+}
+
+function partPath(workspaceId: string, uploadId: string): string {
+  if (!/^med_[a-f0-9]{20}$/.test(uploadId) || !/^[a-zA-Z0-9_-]+$/.test(workspaceId)) {
+    throw new MediaInputError('Invalid upload id.');
+  }
+  // The workspace is part of the name, so one tenant can never append to another tenant's upload.
+  return path.join(getLocalMediaDir(), `${workspaceId}__${uploadId}.part`);
+}
+
+function removeStaleParts(): void {
+  const dir = getLocalMediaDir();
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.part')) continue;
+    const full = path.join(dir, name);
+    const stat = fs.statSync(full, { throwIfNoEntry: false });
+    if (stat && Date.now() - stat.mtimeMs > STALE_PART_MS) fs.rmSync(full, { force: true });
+  }
+}
+
+/** Moves a finished file on disk into permanent storage without reading it into memory. */
+async function finalizeFile(
+  sourcePath: string,
+  input: { id: string; workspaceId: string; filename: string; mimeType: string; bytes: number }
+): Promise<StoredMedia> {
+  const meta = ALLOWED_MIME_TYPES[input.mimeType]!;
+  const base = {
+    id: input.id,
+    kind: meta.kind,
+    mimeType: input.mimeType,
+    bytes: input.bytes,
+    filename: sanitizeFilename(input.filename),
+  };
+
+  const s3 = getS3();
+  if (s3) {
+    const storageKey = `${input.workspaceId}/${input.id}${meta.ext}`;
+    await s3.client.send(
       new PutObjectCommand({
-        Bucket: s3Bucket,
+        Bucket: s3.bucket,
         Key: storageKey,
-        Body: input.buffer,
+        Body: fs.createReadStream(sourcePath),
+        ContentLength: input.bytes,
         ContentType: input.mimeType,
       })
     );
-    const base = (process.env.S3_PUBLIC_BASE_URL || `https://${s3Bucket}.s3.amazonaws.com`).replace(/\/+$/, '');
-    return {
-      id,
-      kind: meta.kind,
-      storageDriver: 's3',
-      storageKey,
-      publicUrl: `${base}/${storageKey}`,
-      bytes: input.buffer.byteLength,
-      filename: safeName,
-    };
+    fs.rmSync(sourcePath, { force: true });
+    const publicBase = (process.env.S3_PUBLIC_BASE_URL || `https://${s3.bucket}.s3.amazonaws.com`).replace(/\/+$/, '');
+    return { ...base, storageDriver: 's3', storageKey, publicUrl: `${publicBase}/${storageKey}` };
   }
 
-  const mediaDir = getLocalMediaDir();
-  const targetPath = path.join(mediaDir, `${id}${meta.ext}`);
-  fs.writeFileSync(targetPath, input.buffer);
-
+  const storageKey = `${input.id}${meta.ext}`;
+  fs.renameSync(sourcePath, path.join(getLocalMediaDir(), storageKey));
   return {
-    id,
-    kind: meta.kind,
+    ...base,
     storageDriver: 'local',
-    storageKey: `${id}${meta.ext}`,
-    publicUrl: `${getAppOrigin()}/api/v1/media/file/${id}${meta.ext}`,
-    bytes: input.buffer.byteLength,
-    filename: safeName,
+    storageKey,
+    publicUrl: `${getAppOrigin()}/api/v1/media/file/${storageKey}`,
+  };
+}
+
+/**
+ * Appends one chunk of a file. Only the chunk is ever held in memory, so upload size does not
+ * affect server memory. Re-sending a chunk after a lost response is safe.
+ */
+export async function appendUploadChunk(input: {
+  workspaceId: string;
+  uploadId: string | null;
+  filename: string;
+  mimeType: string;
+  offset: number;
+  totalBytes: number;
+  chunk: Uint8Array;
+}): Promise<{ uploadId: string; receivedBytes: number; stored: StoredMedia | null }> {
+  const { offset, totalBytes, chunk } = input;
+  if (!Number.isSafeInteger(totalBytes) || totalBytes < 1 || totalBytes > UPLOAD_MAX_BYTES) {
+    throw new MediaInputError(
+      `File size must be between 1 byte and ${UPLOAD_MAX_BYTES / (1024 * 1024)} MB.`,
+      413
+    );
+  }
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    chunk.byteLength === 0 ||
+    chunk.byteLength > UPLOAD_CHUNK_BYTES ||
+    offset + chunk.byteLength > totalBytes
+  ) {
+    throw new MediaInputError('Invalid upload chunk.');
+  }
+  const mimeType = resolveUploadMimeType(input.filename, input.mimeType);
+
+  if (!input.uploadId) {
+    if (offset !== 0) throw new MediaInputError('Upload id is required after the first chunk.');
+    removeStaleParts();
+  }
+  const uploadId = input.uploadId ?? randomId('med');
+  const target = partPath(input.workspaceId, uploadId);
+  if (!input.uploadId) fs.writeFileSync(target, '');
+
+  const existing = fs.statSync(target, { throwIfNoEntry: false });
+  if (!existing || offset > existing.size) {
+    throw new MediaInputError('This upload was interrupted. Please upload the file again.', 409);
+  }
+
+  const handle = await fs.promises.open(target, 'r+');
+  try {
+    await handle.write(chunk, 0, chunk.byteLength, offset);
+    await handle.truncate(offset + chunk.byteLength);
+  } finally {
+    await handle.close();
+  }
+
+  const receivedBytes = offset + chunk.byteLength;
+  if (receivedBytes < totalBytes) return { uploadId, receivedBytes, stored: null };
+
+  const stored = await finalizeFile(target, {
+    id: uploadId,
+    workspaceId: input.workspaceId,
+    filename: input.filename,
+    mimeType,
+    bytes: totalBytes,
+  });
+  return { uploadId, receivedBytes, stored };
+}
+
+export async function deleteStoredMedia(driver: string, storageKey: string): Promise<void> {
+  if (driver === 'local') {
+    const resolved = resolveLocalMediaFile(storageKey);
+    if (resolved) fs.rmSync(resolved.filePath, { force: true });
+  } else if (driver === 's3') {
+    const s3 = getS3();
+    if (s3) await s3.client.send(new DeleteObjectCommand({ Bucket: s3.bucket, Key: storageKey }));
+  }
+}
+
+export interface UploadSource {
+  size: number;
+  read(start: number, end: number): Promise<Uint8Array<ArrayBuffer>>;
+  close(): Promise<void>;
+}
+
+/** Opens an asset for sending to a provider piece by piece. Remote files are spooled to disk first. */
+export async function openMediaForUpload(publicUrl: string): Promise<UploadSource> {
+  const localKey = publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/)?.[1];
+  let filePath: string;
+  let temporary = false;
+
+  if (localKey) {
+    const resolved = resolveLocalMediaFile(localKey);
+    if (!resolved) {
+      throw new PermanentPublishError(
+        'The video file is no longer on the server (it was removed when the server restarted). Upload it again and create a new post.'
+      );
+    }
+    filePath = resolved.filePath;
+  } else {
+    const res = await fetch(publicUrl);
+    if (!res.ok || !res.body) throw new Error(`Could not read the stored video (${res.status}).`);
+    filePath = path.join(os.tmpdir(), `${randomId('spool')}.bin`);
+    temporary = true;
+    try {
+      await pipeline(
+        Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
+        fs.createWriteStream(/*turbopackIgnore: true*/ filePath)
+      );
+    } catch (err) {
+      fs.rmSync(filePath, { force: true });
+      throw err;
+    }
+  }
+
+  const handle = await fs.promises.open(/*turbopackIgnore: true*/ filePath, 'r');
+  const { size } = await handle.stat();
+  return {
+    size,
+    async read(start, end) {
+      const out = new Uint8Array(end - start);
+      let filled = 0;
+      while (filled < out.byteLength) {
+        const { bytesRead } = await handle.read(out, filled, out.byteLength - filled, start + filled);
+        if (bytesRead === 0) throw new Error('The video file ended unexpectedly.');
+        filled += bytesRead;
+      }
+      return out;
+    },
+    async close() {
+      await handle.close();
+      if (temporary) fs.rmSync(filePath, { force: true });
+    },
   };
 }
 

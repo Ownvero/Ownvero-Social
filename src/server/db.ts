@@ -144,6 +144,8 @@ export async function createDbClient(databaseUrl?: string): Promise<DbClient> {
 
   if (url.startsWith('postgres://') || url.startsWith('postgresql://')) {
     const pool = new Pool({ connectionString: url, max: 12 });
+    // Hosted databases drop idle connections. Without a listener that error kills the whole process.
+    pool.on('error', (err) => console.error('[db] idle connection dropped:', err.message));
     return new PgPoolClient(pool);
   }
 

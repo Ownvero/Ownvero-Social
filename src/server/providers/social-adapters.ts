@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import {
+  PermanentPublishError,
   fetchJsonOrThrow,
   type AuthenticatedAccount,
   type OAuthCallbackParams,
@@ -9,7 +9,8 @@ import {
   type PublishResult,
   type SocialProviderAdapter,
 } from './types';
-import { resolveLocalMediaFile } from '../media';
+import { openMediaForUpload, type UploadSource } from '../media';
+import { PROVIDER_CATALOG } from '@/shared/contracts';
 
 function envPair(a: string, b: string) {
   return {
@@ -19,6 +20,90 @@ function envPair(a: string, b: string) {
       (v): v is string => Boolean(v)
     ),
   };
+}
+
+/** Text-only adapters must never quietly publish a post without the media the user attached. */
+function rejectMedia(provider: keyof typeof PROVIDER_CATALOG, input: PublishRequest): void {
+  if (input.items.some((item) => item.mediaIds.length > 0)) {
+    throw new PermanentPublishError(
+      `Images and videos are not supported for ${PROVIDER_CATALOG[provider].shortName} yet, so nothing was posted.`
+    );
+  }
+}
+
+const YOUTUBE_CHUNK_BYTES = 4 * 1024 * 1024; // must be a multiple of 256 KB
+const YOUTUBE_MAX_STALLS = 5;
+
+async function describeYouTubeError(res: Response): Promise<string> {
+  const text = await res.text().catch(() => '');
+  try {
+    const { error } = JSON.parse(text) as { error?: { message?: string; errors?: Array<{ reason?: string }> } };
+    const reason = error?.errors?.[0]?.reason;
+    const message = error?.message?.replace(/<[^>]+>/g, '');
+    if (message) return reason ? `${message} [${reason}]` : message;
+  } catch {
+    // Not JSON; use the raw text below.
+  }
+  return text.slice(0, 300) || 'no details';
+}
+
+/** Google's resumable protocol: 308 means "send more", and an interrupted upload can be resumed. */
+async function uploadToYouTubeSession(
+  location: string,
+  source: UploadSource,
+  mimeType: string,
+  retryDelayMs = 1000
+): Promise<string> {
+  let offset = 0;
+  let stalls = 0;
+  let resuming = false;
+
+  for (;;) {
+    let res: Response | null = null;
+    let failure = '';
+    try {
+      if (resuming) {
+        res = await fetch(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${source.size}` } });
+      } else {
+        const end = Math.min(offset + YOUTUBE_CHUNK_BYTES, source.size);
+        res = await fetch(location, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': mimeType,
+            'Content-Range': `bytes ${offset}-${end - 1}/${source.size}`,
+          },
+          body: await source.read(offset, end),
+        });
+      }
+    } catch (err) {
+      failure = err instanceof Error ? err.message : 'network error';
+    }
+
+    if (res?.ok) {
+      const video = (await res.json()) as { id?: string };
+      if (!video.id) throw new PermanentPublishError('YouTube accepted the upload but returned no video id. Check YouTube Studio.');
+      return video.id;
+    }
+    if (res?.status === 308) {
+      await res.body?.cancel();
+      const received = res.headers.get('range')?.match(/-(\d+)$/)?.[1];
+      const next = received ? Number(received) + 1 : 0;
+      resuming = false;
+      if (next > offset) stalls = 0;
+      else failure = 'no progress';
+      offset = next;
+      if (!failure) continue;
+    } else if (res) {
+      failure = `${res.status}: ${await describeYouTubeError(res)}`;
+      if (res.status < 500 && res.status !== 429 && res.status !== 408) {
+        throw new Error(`YouTube upload failed (${failure})`);
+      }
+    }
+
+    if (++stalls > YOUTUBE_MAX_STALLS) throw new Error(`YouTube upload failed (${failure})`);
+    await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (stalls - 1)));
+    resuming = true;
+  }
 }
 
 export const tiktokAdapter: SocialProviderAdapter = {
@@ -122,61 +207,63 @@ export const tiktokAdapter: SocialProviderAdapter = {
     if (!video) throw new Error('TikTok upload requires an attached video asset (.mp4/.mov/.webm).');
 
     // Check if the video is a local file (supports TikTok Sandbox FILE_UPLOAD to Creator Inbox!)
-    const localKeyMatch = video.publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/);
-    const localResolved = localKeyMatch ? resolveLocalMediaFile(localKeyMatch[1]!) : null;
+    if (/\/api\/v1\/media\/file\/[^/?#]+$/.test(video.publicUrl)) {
+      const source = await openMediaForUpload(video.publicUrl);
+      try {
+        const totalSize = source.size;
+        // TikTok folds the remainder into the last chunk, so chunks stay under 20 MB.
+        const chunkSize = totalSize < 20 * 1024 * 1024 ? totalSize : 10 * 1024 * 1024;
+        const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
 
-    if (localResolved) {
-      const videoBytes = fs.readFileSync(localResolved.filePath);
-      const totalSize = videoBytes.byteLength;
-      const chunkSize = totalSize <= 64 * 1024 * 1024 ? totalSize : 10 * 1024 * 1024;
-      const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
-
-      const initRes = await fetchJsonOrThrow<{
-        data?: { publish_id?: string; upload_url?: string };
-      }>('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${input.accessToken}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-        },
-        body: JSON.stringify({
-          source_info: {
-            source: 'FILE_UPLOAD',
-            video_size: totalSize,
-            chunk_size: chunkSize,
-            total_chunk_count: totalChunkCount,
-          },
-        }),
-      });
-
-      const uploadUrl = initRes.data?.upload_url;
-      const publishId = initRes.data?.publish_id;
-      if (!uploadUrl || !publishId) {
-        throw new Error('TikTok inbox upload init did not return upload_url.');
-      }
-
-      for (let i = 0; i < totalChunkCount; i++) {
-        const start = i * chunkSize;
-        const end = i === totalChunkCount - 1 ? totalSize : start + chunkSize;
-        const chunk = videoBytes.subarray(start, end);
-        const putRes = await fetch(uploadUrl, {
-          method: 'PUT',
+        const initRes = await fetchJsonOrThrow<{
+          data?: { publish_id?: string; upload_url?: string };
+        }>('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
+          method: 'POST',
           headers: {
-            'Content-Type': video.mimeType || 'video/mp4',
-            'Content-Length': String(chunk.byteLength),
-            'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`,
+            Authorization: `Bearer ${input.accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
           },
-          body: chunk,
+          body: JSON.stringify({
+            source_info: {
+              source: 'FILE_UPLOAD',
+              video_size: totalSize,
+              chunk_size: chunkSize,
+              total_chunk_count: totalChunkCount,
+            },
+          }),
         });
-        if (![200, 201, 206].includes(putRes.status)) {
-          throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} upload failed (${putRes.status}).`);
-        }
-      }
 
-      return {
-        externalPostId: publishId,
-        externalUrl: `https://www.tiktok.com/@${input.username}`,
-      };
+        const uploadUrl = initRes.data?.upload_url;
+        const publishId = initRes.data?.publish_id;
+        if (!uploadUrl || !publishId) {
+          throw new Error('TikTok inbox upload init did not return upload_url.');
+        }
+
+        for (let i = 0; i < totalChunkCount; i++) {
+          const start = i * chunkSize;
+          const end = i === totalChunkCount - 1 ? totalSize : start + chunkSize;
+          const chunk = await source.read(start, end);
+          const putRes = await fetch(uploadUrl, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': video.mimeType || 'video/mp4',
+              'Content-Length': String(chunk.byteLength),
+              'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`,
+            },
+            body: chunk,
+          });
+          if (![200, 201, 206].includes(putRes.status)) {
+            throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} upload failed (${putRes.status}).`);
+          }
+        }
+
+        return {
+          externalPostId: publishId,
+          externalUrl: `https://www.tiktok.com/@${input.username}`,
+        };
+      } finally {
+        await source.close();
+      }
     }
 
     const res = await fetchJsonOrThrow<{ data?: { publish_id?: string } }>(
@@ -291,55 +378,46 @@ export const youtubeAdapter: SocialProviderAdapter = {
     if (!slide) throw new Error('YouTube post requires title/description.');
     const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
     const video = media.find((m) => m.kind === 'video');
-    if (!video) throw new Error('YouTube upload requires a video asset.');
-
-    const localKeyMatch = video.publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/);
-    const localResolved = localKeyMatch ? resolveLocalMediaFile(localKeyMatch[1]!) : null;
-    let videoBytes: Buffer;
-    if (localResolved) {
-      videoBytes = fs.readFileSync(localResolved.filePath);
-    } else {
-      const videoRes = await fetch(video.publicUrl);
-      if (!videoRes.ok) throw new Error(`Could not read video media for YouTube upload (${videoRes.status}).`);
-      videoBytes = Buffer.from(await videoRes.arrayBuffer());
+    if (!video) {
+      throw new PermanentPublishError('YouTube needs a video. Attach an MP4, MOV or WebM file and post again.');
     }
 
-    const title = ((input.settings.title as string) || slide.text.split('\n')[0] || 'Untitled Video').slice(0, 100);
-    const initRes = await fetch(
-      'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${input.accessToken}`,
-          'Content-Type': 'application/json; charset=UTF-8',
-          'X-Upload-Content-Length': String(videoBytes.byteLength),
-          'X-Upload-Content-Type': video.mimeType,
-        },
-        body: JSON.stringify({
-          snippet: {
-            title,
-            description: slide.text,
-            categoryId: '22',
+    // YouTube rejects angle brackets in both fields.
+    const clean = (value: string) => value.replace(/[<>]/g, '');
+    const title =
+      clean((input.settings.title as string) || slide.text.split('\n')[0] || '').trim().slice(0, 100) ||
+      'Untitled Video';
+
+    const source = await openMediaForUpload(video.publicUrl);
+    try {
+      const initRes = await fetch(
+        'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${input.accessToken}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Length': String(source.size),
+            'X-Upload-Content-Type': video.mimeType,
           },
-          status: {
-            privacyStatus: (input.settings.privacyStatus as string) || 'public',
-          },
-        }),
+          body: JSON.stringify({
+            snippet: { title, description: clean(slide.text), categoryId: '22' },
+            status: { privacyStatus: (input.settings.privacyStatus as string) || 'public' },
+          }),
+        }
+      );
+      const uploadLocation = initRes.headers.get('location');
+      if (!initRes.ok || !uploadLocation) {
+        const message = `YouTube refused the upload (${initRes.status}): ${await describeYouTubeError(initRes)}`;
+        // Bad metadata, missing channel, disabled API and exhausted daily quota will not fix themselves.
+        if (initRes.status === 400 || initRes.status === 403) throw new PermanentPublishError(message);
+        throw new Error(message);
       }
-    );
-    const uploadLocation = initRes.headers.get('location');
-    if (!initRes.ok || !uploadLocation) {
-      throw new Error(`YouTube upload initialization failed (${initRes.status}).`);
+      const videoId = await uploadToYouTubeSession(uploadLocation, source, video.mimeType);
+      return { externalPostId: videoId, externalUrl: `https://youtube.com/watch?v=${videoId}` };
+    } finally {
+      await source.close();
     }
-    const uploaded = await fetchJsonOrThrow<{ id: string }>(uploadLocation, {
-      method: 'PUT',
-      headers: { 'Content-Type': video.mimeType },
-      body: new Uint8Array(videoBytes),
-    });
-    return {
-      externalPostId: uploaded.id,
-      externalUrl: `https://youtube.com/watch?v=${uploaded.id}`,
-    };
   },
 };
 
@@ -420,6 +498,7 @@ export const xAdapter: SocialProviderAdapter = {
     };
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
+    rejectMedia('x', input);
     let previousId: string | undefined;
     const ids: string[] = [];
 
@@ -513,6 +592,7 @@ export const linkedinAdapter: SocialProviderAdapter = {
     };
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
+    rejectMedia('linkedin', input);
     const slide = input.items[0];
     if (!slide) throw new Error('LinkedIn post requires text.');
     const res = await fetch('https://api.linkedin.com/rest/posts', {
@@ -592,6 +672,7 @@ export const threadsAdapter: SocialProviderAdapter = {
     };
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
+    rejectMedia('threads', input);
     let replyToId: string | undefined;
     const ids: string[] = [];
     for (const slide of input.items) {
@@ -665,6 +746,7 @@ export const facebookAdapter: SocialProviderAdapter = {
     };
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
+    rejectMedia('facebook', input);
     const slide = input.items[0];
     if (!slide) throw new Error('Facebook post requires text.');
     const created = await fetchJsonOrThrow<{ id: string }>(
@@ -692,6 +774,7 @@ export const blueskyAdapter: SocialProviderAdapter = {
     throw new Error('Bluesky uses direct handle + App Password sign-in via /api/v1/channels/bluesky.');
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
+    rejectMedia('bluesky', input);
     const pds = (input.metadata.serviceUrl as string) || 'https://bsky.social';
     const session = await fetchJsonOrThrow<{ accessJwt: string; did: string }>(
       `${pds}/xrpc/com.atproto.server.createSession`,

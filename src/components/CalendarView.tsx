@@ -18,11 +18,13 @@ import {
 import { PROVIDER_CATALOG } from '@/shared/contracts';
 import type { PostRecord, SocialChannel } from './types';
 import { ProviderPill, StatusBadge } from './ProviderBadge';
+import { noticeFromPublish, type Notice } from './publishNotice';
 
 interface CalendarViewProps {
   posts: PostRecord[];
   channels: SocialChannel[];
   onRefresh: () => void;
+  onNotice: (notice: Notice | null) => void;
   onOpenComposer: (dateIso?: string) => void;
 }
 
@@ -34,7 +36,7 @@ function toLocalDatetimeInput(iso: string | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function CalendarView({ posts, channels, onRefresh, onOpenComposer }: CalendarViewProps) {
+export function CalendarView({ posts, channels, onRefresh, onNotice, onOpenComposer }: CalendarViewProps) {
   const [viewMode, setViewMode] = useState<'month' | 'queue'>('month');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [channelFilter, setChannelFilter] = useState<string>('ALL');
@@ -129,11 +131,17 @@ export function CalendarView({ posts, channels, onRefresh, onOpenComposer }: Cal
         await fetch(`/api/v1/posts/${postId}`, { method: 'DELETE' });
         setSelectedPost(null);
       } else {
-        await fetch(`/api/v1/posts/${postId}`, {
+        const res = await fetch(`/api/v1/posts/${postId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action }),
         });
+        const data = await res.json().catch(() => null);
+        onNotice(
+          res.ok
+            ? (noticeFromPublish(data?.publish) ?? null)
+            : { type: 'error', text: data?.error || 'That did not work. Please try again.' }
+        );
         setSelectedPost(null);
       }
       onRefresh();
