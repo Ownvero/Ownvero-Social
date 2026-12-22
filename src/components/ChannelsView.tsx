@@ -19,6 +19,8 @@ interface ChannelsViewProps {
   channels: SocialChannel[];
   readiness: ProviderReadiness[];
   demoMode: boolean;
+  /** Runs the app itself. Customers never see how platforms are set up. */
+  isOperator: boolean;
   oauthNotice: { type: 'success' | 'error'; text: string } | null;
   onRefresh: () => void;
   onOpenOperatorSetup: () => void;
@@ -30,6 +32,7 @@ export function ChannelsView({
   channels,
   readiness,
   demoMode,
+  isOperator,
   oauthNotice,
   onRefresh,
   onOpenOperatorSetup,
@@ -162,14 +165,16 @@ export function ChannelsView({
                 {syncing ? 'Syncing...' : 'Sync stats'}
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenOperatorSetup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#4a4a46] hover:bg-[#f1f0ea] hover:text-[#141413]"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              OAuth keys
-            </button>
+            {isOperator && (
+              <button
+                type="button"
+                onClick={onOpenOperatorSetup}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#4a4a46] hover:bg-[#f1f0ea] hover:text-[#141413]"
+              >
+                <KeyRound className="h-3.5 w-3.5" />
+                OAuth keys
+              </button>
+            )}
           </div>
         </div>
 
@@ -346,7 +351,7 @@ export function ChannelsView({
                           : 'bg-[#f1f0ea] text-[#5c5b56]'
                     }`}
                   >
-                    {testersOnly ? 'Testers only' : p.configured ? 'Ready' : 'Setup needed'}
+                    {testersOnly ? 'Testers only' : p.configured ? 'Ready' : isOperator ? 'Setup needed' : 'Coming soon'}
                   </span>
                 </div>
 
@@ -432,13 +437,15 @@ export function ChannelsView({
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={onOpenOperatorSetup}
-                        className="flex-1 rounded-lg border border-[#e5e4de] px-2.5 py-2 text-xs font-medium text-[#4a4a46] hover:bg-[#f8f7f2]"
-                      >
-                        Configure keys
-                      </button>
+                      {isOperator && (
+                        <button
+                          type="button"
+                          onClick={onOpenOperatorSetup}
+                          className="flex-1 rounded-lg border border-[#e5e4de] px-2.5 py-2 text-xs font-medium text-[#4a4a46] hover:bg-[#f8f7f2]"
+                        >
+                          Configure keys
+                        </button>
+                      )}
                       {demoMode && (
                         <button
                           type="button"

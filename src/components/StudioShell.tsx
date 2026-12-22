@@ -415,6 +415,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
               channels={channels}
               readiness={readiness}
               demoMode={Boolean(session?.demoMode)}
+              isOperator={Boolean(session?.user?.isOperator)}
               oauthNotice={oauthNotice}
               onRefresh={loadWorkspaceData}
               onOpenOperatorSetup={() => {
@@ -459,6 +460,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
             <SettingsView
               settings={settings}
               userId={session?.user?.id}
+              isOperator={Boolean(session?.user?.isOperator)}
               initialSubTab={settingsSubTab}
               onRefresh={loadWorkspaceData}
             />

@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
 
     return ok({
       channels: rows.rows,
-      readiness: getProviderReadiness(getAppOrigin()),
+      readiness: getProviderReadiness(getAppOrigin(), guard.ctx.user.isOperator),
       demoMode: isDemoMode(),
     });
   } catch (err) {

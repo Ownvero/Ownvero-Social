@@ -27,6 +27,44 @@ for (const [name, width] of [['wide', 1440], ['phone', 375]] as const) {
   });
 }
 
+test('only the first account, which runs the app, sees how platforms are set up', async ({ browser }) => {
+  const signUp = async (name: string) => {
+    const page = await (await browser.newContext()).newPage();
+    const made = await page.request.post(`${base}/api/v1/auth/session`, {
+      data: { action: 'register', name, email: `${name}-${Date.now()}@example.test`, password: 'Password!2026' },
+    });
+    expect(made.ok()).toBe(true);
+    await page.goto(`${base}/channels`);
+    await expect(page.getByRole('button', { name: 'Connect Bluesky' })).toBeVisible();
+    return page;
+  };
+  const isOwner = async (page: import('@playwright/test').Page) =>
+    (await (await page.request.get(`${base}/api/v1/auth/session`)).json()).user.isOperator as boolean;
+
+  const first = await signUp('one');
+  const customer = await signUp('two');
+  expect(await isOwner(customer)).toBe(false);
+
+  await expect(customer.getByRole('button', { name: /Configure keys|OAuth keys/ })).toHaveCount(0);
+  await expect(customer.getByText('Setup needed')).toHaveCount(0);
+  await expect(customer.getByText('Coming soon')).not.toHaveCount(0);
+  await expect(customer.getByRole('link', { name: 'Connect YouTube' })).toBeVisible();
+  for (const path of ['channels', 'settings']) {
+    const body = await (await customer.request.get(`${base}/api/v1/${path}`)).text();
+    expect(body).not.toContain('CLIENT_ID');
+    expect(body).not.toContain('/oauth/');
+  }
+  if (process.env.SHOTS) await customer.screenshot({ path: `${process.env.SHOTS}/customer.png`, fullPage: true });
+  await customer.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(customer.getByRole('button', { name: 'OAuth providers' })).toHaveCount(0);
+  await expect(customer.getByRole('heading', { name: 'Signatures' })).toBeVisible();
+
+  test.skip(!(await isOwner(first)), 'The server already had an account, so the owner view was not checked.');
+  await expect(first.getByRole('button', { name: 'Configure keys' })).not.toHaveCount(0);
+  await first.getByRole('button', { name: 'OAuth keys' }).click();
+  await expect(first.getByText('X_CLIENT_ID, X_CLIENT_SECRET')).toBeVisible();
+});
+
 test('from the front page to an account, and back after signing out', async ({ page }) => {
   await page.goto(base);
   await page.getByRole('link', { name: 'Create an account' }).first().click();

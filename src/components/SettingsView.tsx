@@ -17,6 +17,8 @@ import type { SettingsResponse } from './types';
 interface SettingsViewProps {
   settings: SettingsResponse | null;
   userId?: string;
+  /** Runs the app itself, so also sees how each platform is set up. */
+  isOperator: boolean;
   initialSubTab?: 'operator' | 'workspace' | 'api' | 'team';
   onRefresh: () => void;
 }
@@ -24,10 +26,12 @@ interface SettingsViewProps {
 export function SettingsView({
   settings,
   userId,
+  isOperator,
   initialSubTab = 'operator',
   onRefresh,
 }: SettingsViewProps) {
-  const [subTab, setSubTab] = useState<'operator' | 'workspace' | 'api' | 'team'>(initialSubTab);
+  const [chosenTab, setSubTab] = useState<'operator' | 'workspace' | 'api' | 'team'>(initialSubTab);
+  const subTab = chosenTab === 'operator' && !isOperator ? 'workspace' : chosenTab;
   const [copied, setCopied] = useState<string | null>(null);
 
   const [tagName, setTagName] = useState('');
@@ -89,7 +93,7 @@ export function SettingsView({
     <div className="space-y-5">
       <div className="flex flex-wrap gap-1.5 text-xs font-medium">
         {[
-          { id: 'operator', label: 'OAuth providers', icon: ShieldCheck },
+          ...(isOperator ? [{ id: 'operator', label: 'OAuth providers', icon: ShieldCheck }] : []),
           { id: 'api', label: 'API & Webhooks', icon: KeyRound },
           { id: 'workspace', label: 'Tags & Signatures', icon: Tag },
           { id: 'team', label: 'Team', icon: Users },

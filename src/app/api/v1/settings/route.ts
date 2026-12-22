@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
       webhooks: webhooks.rows,
       members: members.rows,
       invites: invites.rows,
-      providerReadiness: getProviderReadiness(origin),
+      providerReadiness: getProviderReadiness(origin, guard.ctx.user.isOperator),
       complianceUrls: {
         privacy: `${origin}/privacy`,
         dataDeletion: `${origin}/data-deletion`,

@@ -45,7 +45,8 @@ export interface ProviderReadinessItem {
   docsSetupSummary: string;
 }
 
-export function getProviderReadiness(origin: string): ProviderReadinessItem[] {
+/** Key names and redirect addresses are only for the person who runs the app, not its customers. */
+export function getProviderReadiness(origin: string, isOperator: boolean): ProviderReadinessItem[] {
   return PROVIDER_IDS.map((id) => {
     const cap = PROVIDER_CATALOG[id];
     const adapter = PROVIDER_ADAPTERS[id];
@@ -57,9 +58,9 @@ export function getProviderReadiness(origin: string): ProviderReadinessItem[] {
       authBadge: cap.authBadge,
       authKind: cap.authKind,
       configured: adapter.isConfigured(),
-      missingEnvVars: adapter.getMissingEnvVars(),
-      redirectUri: adapter.getRedirectUri(origin),
-      docsSetupSummary: cap.docsSetupSummary,
+      missingEnvVars: isOperator ? adapter.getMissingEnvVars() : [],
+      redirectUri: isOperator ? adapter.getRedirectUri(origin) : '',
+      docsSetupSummary: isOperator ? cap.docsSetupSummary : '',
     };
   });
 }
