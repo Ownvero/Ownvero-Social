@@ -117,7 +117,7 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
         >
           <Upload className="h-6 w-6 text-[#5c5b56]" />
           <p className="mt-3 text-sm font-medium text-[#141413]">Drop videos or images here</p>
-          <p className="mt-1 text-xs text-[#5c5b56]">MP4, MOV, WebM, JPG, PNG, WebP up to 250 MB</p>
+          <p className="mt-1 text-xs text-[#5c5b56]">MP4, MOV, WebM, JPG, PNG, WebP up to 2 GB</p>
           <button
             type="button"
             onClick={() => inputRef.current?.click()}

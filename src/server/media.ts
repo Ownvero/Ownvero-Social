@@ -200,6 +200,10 @@ export async function appendUploadChunk(input: {
   try {
     await handle.write(chunk, 0, chunk.byteLength, offset);
     await handle.truncate(offset + chunk.byteLength);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOSPC') throw err;
+    fs.rmSync(target, { force: true });
+    throw new MediaInputError('The server is out of storage space. Delete old videos in Media and try again.', 413);
   } finally {
     await handle.close();
   }

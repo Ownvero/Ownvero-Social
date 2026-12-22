@@ -14,7 +14,8 @@ export const PROVIDER_IDS = [
 
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
-export const UPLOAD_MAX_BYTES = 250 * 1024 * 1024;
+/** media_assets.bytes is a 32-bit integer, so this must stay below 2^31. */
+export const UPLOAD_MAX_BYTES = 2000 * 1024 * 1024;
 export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /** These adapters only send text today. Block media instead of silently publishing without it. */
