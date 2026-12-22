@@ -9,7 +9,7 @@ export const dynamic = 'force-dynamic';
 export function generateMetadata(): Metadata {
   const title = 'Ownvero Social: one calendar for every place you post';
   const description =
-    'Plan, preview and publish photos, videos and text to Instagram, TikTok, YouTube, X, LinkedIn, Threads, Facebook and Bluesky.';
+    'Plan, preview and publish photos, videos and text from one calendar. Open now for Bluesky, with Instagram, TikTok, YouTube, X, LinkedIn, Threads and Facebook coming soon.';
   return {
     metadataBase: new URL(getAppOrigin()),
     title,

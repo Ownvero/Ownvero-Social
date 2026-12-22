@@ -8,7 +8,9 @@ import composerShot from './front/composer.webp';
 import storyShot from './front/story.webp';
 import timesShot from './front/times.webp';
 
-const PLATFORMS: Array<{ id: ProviderId; name: string; posts: string }> = [
+/** `open` means anyone can connect it. Set it once the platform has approved the app for the public. */
+const PLATFORMS: Array<{ id: ProviderId; name: string; posts: string; open?: true }> = [
+  { id: 'bluesky', name: 'Bluesky', posts: 'Posts and threads, photos, video', open: true },
   { id: 'instagram-standalone', name: 'Instagram', posts: 'Posts, carousels, Reels, Stories' },
   { id: 'tiktok', name: 'TikTok', posts: 'Videos, sent to your TikTok inbox to finish' },
   { id: 'youtube', name: 'YouTube', posts: 'Videos and Shorts, with tags and thumbnails' },
@@ -16,7 +18,6 @@ const PLATFORMS: Array<{ id: ProviderId; name: string; posts: string }> = [
   { id: 'linkedin', name: 'LinkedIn', posts: 'Text, photos, video' },
   { id: 'threads', name: 'Threads', posts: 'Posts, carousels, video' },
   { id: 'facebook', name: 'Facebook Pages', posts: 'Posts, photos, video, Reels' },
-  { id: 'bluesky', name: 'Bluesky', posts: 'Posts and threads, photos, video' },
 ];
 
 const ALSO: Array<[title: string, text: string]> = [
@@ -68,6 +69,10 @@ export function FrontPage() {
               Write a post, adjust it for each platform, see how it will look, and choose when it goes out. Ownvero Social
               publishes it for you.
             </p>
+            <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#d3e6dd]">
+              <strong className="font-semibold text-white">Bluesky is open now.</strong> Instagram, TikTok, YouTube, X,
+              LinkedIn, Threads and Facebook are coming soon.
+            </p>
             <div className="mt-8">
               <Link href="/login?create" className={primary}>
                 Create an account
@@ -86,15 +91,22 @@ export function FrontPage() {
 
         <section aria-labelledby="platforms" className="mx-auto max-w-6xl px-5 py-20 sm:px-8 sm:py-28">
           <h2 id="platforms" className="max-w-xl text-3xl font-bold text-balance sm:text-4xl">
-            Eight platforms, and what each one takes
+            Bluesky today, seven more coming soon
           </h2>
           <ul className="mt-10 grid gap-x-12 sm:grid-cols-2">
             {PLATFORMS.map((p) => (
               <li key={p.id} className="flex items-start gap-4 border-t border-[#e5e4de] py-4">
                 <ProviderIcon provider={p.id} className="mt-0.5 h-5 w-5 shrink-0" />
-                <span>
+                <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-semibold">{p.name}</span>
                   <span className="block text-sm text-[#4a4a46]">{p.posts}</span>
+                </span>
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${
+                    p.open ? 'bg-[#a1ff80] text-[#063e2c]' : 'bg-[#f0efe8] text-[#4a4a46]'
+                  }`}
+                >
+                  {p.open ? 'Available now' : 'Coming soon'}
                 </span>
               </li>
             ))}
@@ -112,6 +124,7 @@ export function FrontPage() {
                 for a caption, a cover and collaborators. Pick a platform and you only see what it can use, with a preview
                 beside it.
               </p>
+              <p className="mt-3 text-sm text-[#4a4a46]">YouTube and Instagram are coming soon.</p>
             </div>
             <Shot
               image={composerShot}
@@ -135,7 +148,7 @@ export function FrontPage() {
               <h3 className="mt-6 text-xl font-bold">Finish the Story here</h3>
               <p className="mt-2 max-w-md leading-relaxed text-[#4a4a46]">
                 Add text, stickers and your own pictures to a photo, drag them into place, and schedule it with the rest
-                of your week.
+                of your week. Coming soon with Instagram.
               </p>
             </div>
             <div className="lg:pt-28">

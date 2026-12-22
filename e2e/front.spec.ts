@@ -11,6 +11,11 @@ for (const [name, width] of [['wide', 1440], ['phone', 375]] as const) {
     await page.goto(base);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('One calendar for every place you post.');
     await expect(page).toHaveTitle(/one calendar/);
+    // Only platforms the public can really connect may be shown as available.
+    const platforms = page.getByRole('region', { name: /Bluesky today/ }).getByRole('listitem');
+    await expect(platforms).toHaveCount(8);
+    await expect(platforms.filter({ hasText: 'Available now' })).toHaveText(/^Bluesky/);
+    await expect(platforms.filter({ hasText: 'Coming soon' })).toHaveCount(7);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     for (const image of await page.locator('main img, div img').all()) {
       await image.scrollIntoViewIfNeeded();
