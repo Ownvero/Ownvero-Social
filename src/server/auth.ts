@@ -51,66 +51,79 @@ export function hasMinRole(actual: WorkspaceRole, required: WorkspaceRole): bool
   return roleRank(actual) >= roleRank(required);
 }
 
-export async function createUserWithWorkspace(
-  db: DbClient,
-  input: { email: string; name: string; password: string; workspaceName?: string; isOperator?: boolean }
-): Promise<{ userId: string; workspaceId: string }> {
-  const email = input.email.trim().toLowerCase();
+interface NewUser {
+  email: string;
+  name: string;
+  password: string;
+  workspaceName?: string;
+  isOperator?: boolean;
+}
+
+export async function createUser(tx: DbClient, input: NewUser): Promise<string> {
   const userId = randomId('usr');
+  const existingCount = await tx.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users');
+  const isFirstUser = Number(existingCount.rows[0]?.c ?? 0) === 0;
+  await tx.query(
+    `INSERT INTO users (id, email, name, password_hash, is_operator)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [
+      userId,
+      input.email.trim().toLowerCase(),
+      input.name.trim(),
+      hashPassword(input.password),
+      input.isOperator ?? isFirstUser,
+    ]
+  );
+  return userId;
+}
+
+export async function createWorkspaceFor(tx: DbClient, userId: string, name: string): Promise<string> {
   const workspaceId = randomId('ws');
-  const wsName = input.workspaceName?.trim() || `${input.name.trim()}'s Workspace`;
-  const slugBase = wsName
+  const slugBase = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 32);
-  const slug = `${slugBase || 'workspace'}-${crypto.randomBytes(3).toString('hex')}`;
-
-  await db.transaction(async (tx) => {
-    const existingCount = await tx.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users');
-    const isFirstUser = Number(existingCount.rows[0]?.c ?? 0) === 0;
-
-    await tx.query(
-      `INSERT INTO users (id, email, name, password_hash, is_operator)
-       VALUES ($1, $2, $3, $4, $5)`,
-      [userId, email, input.name.trim(), hashPassword(input.password), input.isOperator ?? isFirstUser]
-    );
-
-    await tx.query(
-      `INSERT INTO workspaces (id, name, slug, timezone)
-       VALUES ($1, $2, $3, $4)`,
-      [workspaceId, wsName, slug, 'UTC']
-    );
-
-    await tx.query(
-      `INSERT INTO workspace_members (workspace_id, user_id, role)
-       VALUES ($1, $2, 'OWNER')`,
-      [workspaceId, userId]
-    );
-  });
-
-  return { userId, workspaceId };
+  await tx.query(
+    `INSERT INTO workspaces (id, name, slug, timezone)
+     VALUES ($1, $2, $3, 'UTC')`,
+    [workspaceId, name, `${slugBase || 'workspace'}-${crypto.randomBytes(3).toString('hex')}`]
+  );
+  await tx.query(
+    `INSERT INTO workspace_members (workspace_id, user_id, role)
+     VALUES ($1, $2, 'OWNER')`,
+    [workspaceId, userId]
+  );
+  return workspaceId;
 }
+
+export async function createUserWithWorkspace(
+  db: DbClient,
+  input: NewUser
+): Promise<{ userId: string; workspaceId: string }> {
+  return db.transaction(async (tx) => {
+    const userId = await createUser(tx, input);
+    const name = input.workspaceName?.trim() || `${input.name.trim()}'s Workspace`;
+    return { userId, workspaceId: await createWorkspaceFor(tx, userId, name) };
+  });
+}
+
+// Checked when the account does not exist, so a wrong email takes as long as a wrong password.
+let decoyHash: string | null = null;
 
 export async function authenticatePassword(
   db: DbClient,
   email: string,
   password: string
-): Promise<{ userId: string; defaultWorkspaceId: string | null } | null> {
+): Promise<{ userId: string; emailVerified: boolean } | null> {
   const normalized = email.trim().toLowerCase();
-  const res = await db.query<{ id: string; password_hash: string }>(
-    'SELECT id, password_hash FROM users WHERE email = $1',
+  const res = await db.query<{ id: string; password_hash: string; email_verified_at: string | null }>(
+    'SELECT id, password_hash, email_verified_at FROM users WHERE email = $1',
     [normalized]
   );
   const user = res.rows[0];
-  if (!user || !verifyPassword(password, user.password_hash)) {
-    return null;
-  }
-  const wsRes = await db.query<{ workspace_id: string }>(
-    'SELECT workspace_id FROM workspace_members WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
-    [user.id]
-  );
-  return { userId: user.id, defaultWorkspaceId: wsRes.rows[0]?.workspace_id ?? null };
+  const matches = verifyPassword(password, user?.password_hash ?? (decoyHash ??= hashPassword(randomId('decoy'))));
+  return user && matches ? { userId: user.id, emailVerified: user.email_verified_at !== null } : null;
 }
 
 export async function createSession(

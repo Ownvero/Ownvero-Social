@@ -397,6 +397,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
           {tab === 'settings' && (
             <SettingsView
               settings={settings}
+              userId={session?.user?.id}
               initialSubTab={settingsSubTab}
               onRefresh={loadWorkspaceData}
             />

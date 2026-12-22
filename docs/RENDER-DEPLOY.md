@@ -12,6 +12,10 @@
    - **Google:** Click **Publish App** in Google Auth Platform → Audience + submit verification for `youtube.upload`.
    - **TikTok:** Submit the Production app for Login Kit + Content Posting API review.
 
+## Account emails
+
+Confirming addresses, resetting passwords and emailing invites need a [Resend](https://resend.com) account. Add your domain there, create the DNS records it shows, then set `RESEND_API_KEY` and `EMAIL_FROM` (for example `Ownvero Social <hello@yourdomain.com>`) on the web service. Until both are set, people can sign up without confirming, "Forgot password?" says it is not set up, and invite links have to be copied and sent by hand. Accounts created before the switch-on are asked to confirm at their next sign-in, except those that existed before this feature.
+
 ## Free instance limits
 
 On Render's free plan there is no disk and the server sleeps after 15 minutes without traffic. Uploaded files are lost on every sleep, restart or deploy, and scheduled posts only go out once something wakes the server. Publish Now right after uploading works. For reliable scheduling, use the `starter` plan and 5 GB disk defined in `render.yaml` (or S3 storage plus an always-on instance).

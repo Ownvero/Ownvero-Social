@@ -16,12 +16,14 @@ import type { SettingsResponse } from './types';
 
 interface SettingsViewProps {
   settings: SettingsResponse | null;
+  userId?: string;
   initialSubTab?: 'operator' | 'workspace' | 'api' | 'team';
   onRefresh: () => void;
 }
 
 export function SettingsView({
   settings,
+  userId,
   initialSubTab = 'operator',
   onRefresh,
 }: SettingsViewProps) {
@@ -39,7 +41,8 @@ export function SettingsView({
   const [revealedHookSecret, setRevealedHookSecret] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'ADMIN' | 'EDITOR' | 'VIEWER'>('EDITOR');
-  const [revealedInviteUrl, setRevealedInviteUrl] = useState<string | null>(null);
+  const [inviteResult, setInviteResult] = useState<{ url: string; email: string; emailed: boolean } | null>(null);
+  const [teamError, setTeamError] = useState<string | null>(null);
 
   if (!settings) {
     return <div className="text-xs text-[#5c5b56]">Loading settings...</div>;
@@ -60,6 +63,18 @@ export function SettingsView({
     const data = await res.json();
     if (res.ok) onRefresh();
     return data;
+  }
+
+  const myRole = settings.workspace.role;
+  const canManageTeam = myRole === 'OWNER' || myRole === 'ADMIN';
+
+  async function teamDelete(kind: 'member' | 'invite', id: string, question: string) {
+    if (!window.confirm(question)) return;
+    setTeamError(null);
+    setInviteResult(null);
+    const res = await fetch(`/api/v1/settings?kind=${kind}&id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) setTeamError((await res.json()).error || 'That did not work.');
+    onRefresh();
   }
 
   async function deleteSetting(kind: string, id: string) {
@@ -444,47 +459,74 @@ export function SettingsView({
       {subTab === 'team' && (
         <div className="rounded-xl border border-[#e5e4de] bg-white p-5">
           <h2 className="text-sm font-semibold text-[#141413]">Team members</h2>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const data = await postSetting({
-                kind: 'invite',
-                email: inviteEmail,
-                role: inviteRole,
-              });
-              if (data.inviteUrl) setRevealedInviteUrl(data.inviteUrl);
-              setInviteEmail('');
-            }}
-            className="mt-3 flex flex-wrap gap-2"
-          >
-            <input
-              required
-              type="email"
-              value={inviteEmail}
-              onChange={(e) => setInviteEmail(e.target.value)}
-              placeholder="teammate@brand.com"
-              className="flex-1 rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs"
-            />
-            <select
-              value={inviteRole}
-              onChange={(e) => setInviteRole(e.target.value as typeof inviteRole)}
-              className="rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs"
+          {canManageTeam ? (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setTeamError(null);
+                setInviteResult(null);
+                const data = await postSetting({ kind: 'invite', email: inviteEmail, role: inviteRole });
+                if (!data.inviteUrl) {
+                  setTeamError(data.error || 'The invite could not be created.');
+                  return;
+                }
+                setInviteResult({ url: data.inviteUrl, email: inviteEmail, emailed: data.emailed });
+                setInviteEmail('');
+              }}
+              className="mt-3 flex flex-wrap gap-2"
             >
-              <option value="ADMIN">Admin</option>
-              <option value="EDITOR">Editor</option>
-              <option value="VIEWER">Viewer</option>
-            </select>
-            <button
-              type="submit"
-              className="rounded-lg bg-[#0f766e] px-3.5 py-1.5 text-xs font-medium text-white"
-            >
-              Create invite
-            </button>
-          </form>
+              <input
+                required
+                type="email"
+                aria-label="Teammate email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="teammate@brand.com"
+                className="flex-1 rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs"
+              />
+              <select
+                aria-label="Role"
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value as typeof inviteRole)}
+                className="rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs"
+              >
+                <option value="ADMIN">Admin</option>
+                <option value="EDITOR">Editor</option>
+                <option value="VIEWER">Viewer</option>
+              </select>
+              <button type="submit" className="rounded-lg bg-[#0f766e] px-3.5 py-1.5 text-xs font-medium text-white">
+                Create invite
+              </button>
+            </form>
+          ) : (
+            <p className="mt-2 text-xs text-[#5c5b56]">Only owners and admins can invite or remove people.</p>
+          )}
 
-          {revealedInviteUrl && (
-            <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs">
-              Invite link: <code className="font-mono">{revealedInviteUrl}</code>
+          {teamError && (
+            <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs text-red-700">
+              {teamError}
+            </div>
+          )}
+
+          {inviteResult && (
+            <div role="status" className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-900">
+              <p>
+                {inviteResult.emailed
+                  ? `Invite emailed to ${inviteResult.email}. You can also share this link:`
+                  : `No email was sent. Copy this link and send it to ${inviteResult.email} yourself:`}
+              </p>
+              <div className="mt-1.5 flex items-center gap-2">
+                <code className="min-w-0 flex-1 break-all font-mono">{inviteResult.url}</code>
+                <button
+                  type="button"
+                  onClick={() => copyText('invite', inviteResult.url)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-300 bg-white px-2 py-1 font-medium"
+                >
+                  {copied === 'invite' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied === 'invite' ? 'Copied' : 'Copy link'}
+                </button>
+              </div>
+              <p className="mt-1.5">It works once, for 7 days, and only for that email address. It is not shown again.</p>
             </div>
           )}
 
@@ -495,12 +537,57 @@ export function SettingsView({
                   <p className="font-semibold text-[#141413]">{m.name}</p>
                   <p className="text-[#5c5b56]">{m.email}</p>
                 </div>
-                <span className="rounded-full bg-[#f1f0ea] px-2.5 py-0.5 text-[11px] font-medium text-[#141413]">
-                  {m.role}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-[#f1f0ea] px-2.5 py-0.5 text-[11px] font-medium text-[#141413]">
+                    {m.role}
+                  </span>
+                  {canManageTeam && m.id !== userId && m.role !== 'OWNER' && (myRole === 'OWNER' || m.role !== 'ADMIN') && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        teamDelete('member', m.id, `Remove ${m.name} from this team? They lose access straight away, and API keys and open invites they created stop working.`)
+                      }
+                      aria-label={`Remove ${m.name}`}
+                      className="p-1 text-[#5c5b56] hover:text-red-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
+
+          {settings.invites.length > 0 && (
+            <>
+              <h3 className="mt-4 text-xs font-semibold text-[#141413]">Waiting to join</h3>
+              <div className="mt-1 divide-y divide-[#f1f0ea]">
+                {settings.invites.map((i) => (
+                  <div key={i.id} className="flex items-center justify-between py-2.5 text-xs">
+                    <div>
+                      <p className="text-[#141413]">{i.email}</p>
+                      <p className="text-[#5c5b56]">Expires {new Date(i.expires_at).toLocaleDateString()}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-[#f1f0ea] px-2.5 py-0.5 text-[11px] font-medium text-[#141413]">
+                        {i.role}
+                      </span>
+                      {canManageTeam && (
+                        <button
+                          type="button"
+                          onClick={() => teamDelete('invite', i.id, `Cancel the invite for ${i.email}? The link stops working.`)}
+                          aria-label={`Cancel invite for ${i.email}`}
+                          className="p-1 text-[#5c5b56] hover:text-red-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

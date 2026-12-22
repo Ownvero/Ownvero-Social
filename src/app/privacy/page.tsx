@@ -22,6 +22,12 @@ export default function PrivacyPage() {
           tokens, account identifiers, usernames, profile metadata, scheduled post drafts, uploaded
           media assets, and publishing analytics needed to deliver your scheduled posts.
         </p>
+        <p>
+          For your account we store your name, email address and a one-way hash of your password. To
+          stop password guessing we briefly keep scrambled counters based on email and IP address.
+          Account emails (confirmation, password reset and team invites) are sent through Resend, which
+          receives the recipient&apos;s address and the message.
+        </p>
 
         <h2 className="text-lg font-semibold">2. How Credentials Are Protected</h2>
         <p>

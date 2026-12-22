@@ -48,6 +48,14 @@ export async function PATCH(
     const post = postRes.rows[0];
     if (!post) return fail('Post not found.', 404);
 
+    // When approval is on, these would put an unapproved post live, going around the review.
+    const goesLive =
+      body.action === 'publish_now' ||
+      (body.action === 'reschedule' && !['IN_REVIEW', 'APPROVED', 'QUEUED'].includes(post.status));
+    if (goesLive && guard.ctx.workspace.requireApproval && !hasMinRole(guard.ctx.workspace.role, 'ADMIN')) {
+      return fail('This team reviews posts before they go out. Open the post and choose Send for Review.', 403);
+    }
+
     if (body.action === 'reschedule' && body.scheduledAt) {
       await db.transaction(async (tx) => {
         await tx.query(

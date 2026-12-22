@@ -37,6 +37,11 @@ services:
         value: Ownvero Social
       - key: OPERATOR_EMAIL
         value: asklibz@gmail.com
+      # Account emails through Resend. Both are needed; see docs/RENDER-DEPLOY.md
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
       # Platform OAuth keys — enter once in Render Dashboard (never committed to Git)
       - key: META_APP_ID
         sync: false

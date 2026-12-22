@@ -4,6 +4,9 @@ import { z } from 'zod';
 import { getAppOrigin, getDb } from '@/server/db';
 import { encryptSecret, hashToken, randomId } from '@/server/crypto';
 import { recordAuditLog } from '@/server/auth';
+import { removeMember } from '@/server/accounts';
+import { inviteLink, isEmailEnabled, sendInviteEmail } from '@/server/email';
+import { takeAttempt, tooManyMessage } from '@/server/rate-limit';
 import { getProviderReadiness } from '@/server/providers/registry';
 import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
 
@@ -136,15 +139,27 @@ export async function POST(req: NextRequest) {
     if (guard.ctx.workspace.role !== 'OWNER' && guard.ctx.workspace.role !== 'ADMIN') {
       return fail('Only Owners or Admins can invite teammates.', 403);
     }
+    const email = body.email.trim().toLowerCase();
+    const member = await db.query(
+      'SELECT 1 FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = $1 AND u.email = $2',
+      [wsId, email]
+    );
+    if (member.rows.length) return fail('That person is already in this team.', 409);
+    const limit = await takeAttempt(db, 'invitesPerUser', guard.ctx.user.id);
+    if (!limit.allowed) return fail(tooManyMessage(limit.retryMinutes), 429);
+    // A new invite replaces the old one, so a wrong role or a lost link leaves nothing usable behind.
+    await db.query('DELETE FROM workspace_invites WHERE workspace_id = $1 AND email = $2 AND accepted_at IS NULL', [wsId, email]);
     const id = randomId('inv');
     const rawToken = crypto.randomBytes(20).toString('base64url');
     const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
     await db.query(
       `INSERT INTO workspace_invites (id, workspace_id, email, role, token_hash, invited_by, expires_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz)`,
-      [id, wsId, body.email.trim().toLowerCase(), body.role, hashToken(rawToken), guard.ctx.user.id, expiresAt]
+      [id, wsId, email, body.role, hashToken(rawToken), guard.ctx.user.id, expiresAt]
     );
-    return ok({ id, inviteUrl: `${getAppOrigin()}/login?invite=${rawToken}` }, 201);
+    const emailed =
+      isEmailEnabled() && (await sendInviteEmail(email, rawToken, guard.ctx.workspace.name, guard.ctx.user.name));
+    return ok({ id, inviteUrl: inviteLink(rawToken), emailed }, 201);
   } catch (err) {
     return handleRouteError(err);
   }
@@ -165,7 +180,10 @@ export async function DELETE(req: NextRequest) {
     else if (kind === 'api_key') await db.query('UPDATE api_keys SET revoked_at = NOW() WHERE id = $1 AND workspace_id = $2', [id, wsId]);
     else if (kind === 'webhook') await db.query('DELETE FROM webhooks WHERE id = $1 AND workspace_id = $2', [id, wsId]);
     else if (kind === 'invite') await db.query('DELETE FROM workspace_invites WHERE id = $1 AND workspace_id = $2', [id, wsId]);
-    else return fail('Unknown settings resource kind.', 400);
+    else if (kind === 'member') {
+      if (guard.ctx.authMethod === 'api_key') return fail('Sign in to manage the team.', 403);
+      await removeMember(db, { workspaceId: wsId, actorId: guard.ctx.user.id, actorRole: guard.ctx.workspace.role, userId: id });
+    } else return fail('Unknown settings resource kind.', 400);
 
     return ok({ deleted: true, kind, id });
   } catch (err) {
