@@ -14,5 +14,8 @@ export function noticeFromPublish(publish?: { state: string; errors: string[] })
       text: 'Still uploading in the background. Check the post on the calendar in a few minutes.',
     };
   }
+  if (publish.errors.length > 0) {
+    return { type: 'error', text: `Published, but with a problem. ${publish.errors.join(' ')}` };
+  }
   return { type: 'success', text: 'Published.' };
 }

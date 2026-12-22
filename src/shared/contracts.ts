@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { getPostForm } from './post-form';
 
 export const PROVIDER_IDS = [
   'instagram-standalone',
@@ -61,11 +62,30 @@ export const SlideItemSchema = z.object({
 });
 export type SlideItem = z.infer<typeof SlideItemSchema>;
 
+/** Options that only exist on some platforms. Unknown keys are dropped. */
+export const VariantSettingsSchema = z.object({
+  title: z.string().max(200).optional(),
+  privacyStatus: z.enum(['public', 'unlisted', 'private']).optional(),
+  tags: z.array(z.string().max(100)).max(100).optional(),
+  categoryId: z.string().regex(/^\d{1,3}$/).optional(),
+  thumbnailMediaId: z.string().optional(),
+  madeForKids: z.boolean().optional(),
+  notifySubscribers: z.boolean().optional(),
+  paidPromotion: z.boolean().optional(),
+  containsSyntheticMedia: z.boolean().optional(),
+  collaborators: z.array(z.string().max(60)).max(3, 'Instagram allows up to 3 collaborators.').optional(),
+  altText: z.string().max(1000).optional(),
+  coverSeconds: z.number().min(0).max(900).optional(),
+  shareToFeed: z.boolean().optional(),
+  trialReel: z.boolean().optional(),
+});
+export type VariantSettings = z.infer<typeof VariantSettingsSchema>;
+
 export const PostVariantInputSchema = z.object({
   channelId: z.string().min(1),
   format: z.enum(POST_FORMATS).default('POST'),
   items: z.array(SlideItemSchema).min(1).max(25),
-  settings: z.record(z.string(), z.unknown()).default({}),
+  settings: VariantSettingsSchema.default({}),
   firstComment: z.string().max(2200).optional().nullable(),
   firstCommentDelayMinutes: z.number().int().min(0).max(1440).default(0),
 });
@@ -166,7 +186,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     id: 'tiktok',
     name: 'TikTok',
     shortName: 'TikTok',
-    tagline: 'Direct publish vertical videos & photo carousels or send to creator inbox drafts.',
+    tagline: 'Send vertical videos to your TikTok inbox, ready to finish and post.',
     authBadge: 'Content Posting API',
     accentColor: '#111827',
     maxChars: 2200,
@@ -178,7 +198,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsThread: false,
     supportsFirstComment: false,
     supportsAnalytics: true,
-    formats: ['REEL', 'CAROUSEL'],
+    formats: ['REEL'],
     requiresFacebookPage: false,
     authKind: 'oauth2',
     requiredEnvVars: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
@@ -328,7 +348,7 @@ export function validateVariantContent(
   providerId: ProviderId,
   format: PostFormat,
   items: SlideItem[],
-  mediaKindsById?: Record<string, 'image' | 'video'>
+  mediaById?: Record<string, { kind: 'image' | 'video'; bytes: number }>
 ): ValidationIssue[] {
   const cap = PROVIDER_CATALOG[providerId];
   const issues: ValidationIssue[] = [];
@@ -354,6 +374,8 @@ export function validateVariantContent(
     });
   }
 
+  const form = getPostForm(providerId, format);
+
   items.forEach((item, idx) => {
     const trimmed = item.text.trim();
     if (!trimmed && item.mediaIds.length === 0) {
@@ -363,7 +385,7 @@ export function validateVariantContent(
         message: `Slide ${idx + 1} must include caption text or attached media.`,
       });
     }
-    if (item.text.length > cap.maxChars) {
+    if (form.captionLabel && item.text.length > cap.maxChars) {
       issues.push({
         field: `items[${idx}].text`,
         severity: 'error',
@@ -377,27 +399,40 @@ export function validateVariantContent(
         message: `Images and videos are not supported for ${cap.shortName} yet. Deselect it, or remove the media from its version of the post.`,
       });
     }
-    if (item.mediaIds.length > cap.maxMediaPerItem) {
+    if (form.media === 'none') return;
+
+    const field = `items[${idx}].mediaIds`;
+    const count = item.mediaIds.length;
+    if (count > form.maxFiles) {
       issues.push({
-        field: `items[${idx}].mediaIds`,
+        field,
         severity: 'error',
-        message: `Slide ${idx + 1} has ${item.mediaIds.length} files (max ${cap.maxMediaPerItem} for ${cap.shortName}).`,
+        message: `This format takes ${form.maxFiles} file${form.maxFiles === 1 ? '' : 's'}; you attached ${count}.`,
       });
     }
-    if ((providerId === 'instagram-standalone' || providerId === 'instagram-unified') && item.mediaIds.length === 0) {
+    if (count < form.minFiles) {
       issues.push({
-        field: `items[${idx}].mediaIds`,
-        severity: 'warning',
-        message: 'Instagram requires at least one image or video to publish live.',
+        field,
+        // Callers that did not load the media get advice rather than a block.
+        severity: mediaById ? 'error' : 'warning',
+        message:
+          form.minFiles > 1
+            ? `This format needs at least ${form.minFiles} files.`
+            : `Add a ${form.media === 'video' ? 'video' : 'photo or video'}.`,
       });
     }
-    if ((providerId === 'youtube' || format === 'REEL' || format === 'SHORT') && mediaKindsById) {
-      const hasVideo = item.mediaIds.some((id) => mediaKindsById[id] === 'video');
-      if (!hasVideo) {
+    if (!mediaById) return;
+    for (const id of item.mediaIds) {
+      const media = mediaById[id];
+      if (!media) {
+        issues.push({ field, severity: 'error', message: 'An attached file no longer exists. Remove it and upload it again.' });
+      } else if (form.media === 'video' && media.kind !== 'video') {
+        issues.push({ field, severity: 'error', message: 'This format needs a video, not a photo.' });
+      } else if (media.kind === 'video' && form.maxVideoBytes && media.bytes > form.maxVideoBytes) {
         issues.push({
-          field: `items[${idx}].mediaIds`,
-          severity: 'warning',
-          message: `${format} publishing works best with a vertical/horizontal video asset attached.`,
+          field,
+          severity: 'error',
+          message: `This video is ${Math.ceil(media.bytes / 1048576)} MB. This format allows up to ${form.maxVideoBytes / 1048576} MB.`,
         });
       }
     }

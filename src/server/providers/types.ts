@@ -1,4 +1,4 @@
-import type { PostFormat, ProviderId, SlideItem } from '@/shared/contracts';
+import type { PostFormat, ProviderId, SlideItem, VariantSettings } from '@/shared/contracts';
 
 export interface OAuthStartParams {
   origin: string;
@@ -43,7 +43,7 @@ export interface PublishRequest {
   format: PostFormat;
   items: SlideItem[];
   mediaById: Record<string, ResolvedMediaItem>;
-  settings: Record<string, unknown>;
+  settings: VariantSettings;
   firstComment?: string | null;
 }
 
@@ -52,6 +52,8 @@ export interface PublishResult {
   externalUrl: string;
   firstCommentExternalId?: string;
   extraPostIds?: string[];
+  /** The post is live, but something optional (such as the thumbnail) did not apply. */
+  warning?: string;
 }
 
 /** Retrying cannot help (missing file, rejected content, revoked access), so fail right away. */

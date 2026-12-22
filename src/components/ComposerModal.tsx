@@ -23,8 +23,12 @@ import {
   type PostFormat,
   type RepeatInterval,
   type SlideItem,
+  type VariantSettings,
 } from '@/shared/contracts';
+import { YOUTUBE_TAGS_MAX, YOUTUBE_TITLE_MAX, getPostForm, youtubeTagsLength } from '@/shared/post-form';
 import type { ComposerPrefill, MediaAsset, SocialChannel } from './types';
+import { PlatformOptions } from './PlatformOptions';
+import { PlatformPreview } from './PlatformPreview';
 import { ProviderIcon } from './ProviderBadge';
 import { noticeFromPublish, type Notice } from './publishNotice';
 import { uploadMedia } from './uploadMedia';
@@ -46,7 +50,7 @@ interface ChannelDraftState {
   format: PostFormat;
   items: SlideItem[];
   firstComment: string;
-  privacyStatus?: 'public' | 'unlisted' | 'private';
+  settings: VariantSettings;
 }
 
 function defaultLocalDatetime(iso?: string): string {
@@ -75,9 +79,7 @@ export function ComposerModal({
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>('global');
   const [title, setTitle] = useState('');
-  const [globalSlides, setGlobalSlides] = useState<SlideItem[]>([
-    { id: 'slide_1', text: '', mediaIds: [] },
-  ]);
+  const [globalSlides, setGlobalSlides] = useState<SlideItem[]>([{ id: 'slide_1', text: '', mediaIds: [] }]);
   const [globalFirstComment, setGlobalFirstComment] = useState('');
   const [overrides, setOverrides] = useState<Record<string, ChannelDraftState>>({});
   const [scheduledLocal, setScheduledLocal] = useState(defaultLocalDatetime());
@@ -128,7 +130,7 @@ export function ComposerModal({
             mediaIds: i === 0 ? initialMedia : [],
           })),
           firstComment: draft.firstComment ?? '',
-          privacyStatus: 'public',
+          settings: {},
         };
       }
       setSelectedChannelIds(matchedIds.length ? matchedIds : connected.slice(0, 6).map((c) => c.id));
@@ -144,7 +146,7 @@ export function ComposerModal({
           format: cap.formats[0] ?? 'POST',
           items: [{ id: 'slide_1', text: initialGlobalText, mediaIds: initialMedia }],
           firstComment: '',
-          privacyStatus: 'public',
+          settings: {},
         };
       }
     }
@@ -176,10 +178,11 @@ export function ComposerModal({
 
   if (!open) return null;
 
+  /** Selecting a channel opens its own form; deselecting goes back to the shared one. */
   function toggleChannel(id: string) {
-    setSelectedChannelIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    const selecting = !selectedChannelIds.includes(id);
+    setSelectedChannelIds((prev) => (selecting ? [...prev, id] : prev.filter((x) => x !== id)));
+    setActiveTab(selecting ? id : 'global');
   }
 
   function getEffectiveChannelState(ch: SocialChannel): ChannelDraftState {
@@ -191,18 +194,43 @@ export function ComposerModal({
       format: ov?.format ?? cap.formats[0] ?? 'POST',
       items: globalSlides,
       firstComment: globalFirstComment,
-      privacyStatus: ov?.privacyStatus ?? 'public',
+      settings: ov?.settings ?? {},
     };
   }
 
-  const activeChannel = activeTab === 'global' ? null : channels.find((c) => c.id === activeTab) ?? null;
+  const soleChannel = selectedChannels.length === 1 ? selectedChannels[0]! : null;
+  const activeChannel = soleChannel ?? selectedChannels.find((c) => c.id === activeTab) ?? null;
+  // With one channel its form is the whole post, so keep the text shared in case more are added.
+  const editsShared = !activeChannel || (soleChannel !== null && !overrides[soleChannel.id]?.customized);
+  const channelForms = selectedChannels.map((c) =>
+    getPostForm(c.provider, getEffectiveChannelState(c).format)
+  );
+  const activeForm = activeChannel
+    ? getPostForm(activeChannel.provider, getEffectiveChannelState(activeChannel).format)
+    : null;
+  const fields = {
+    title: activeForm ? activeForm.title : channelForms.some((f) => f.title),
+    caption: activeForm
+      ? activeForm.captionLabel
+      : channelForms.some((f) => f.captionLabel)
+        ? 'Caption'
+        : null,
+    firstComment: activeForm ? activeForm.firstComment : channelForms.some((f) => f.firstComment),
+    media: activeForm ? activeForm.media !== 'none' : channelForms.some((f) => f.media !== 'none'),
+    videoOnly: activeForm ? activeForm.media === 'video' : false,
+    multiple: activeForm ? activeForm.maxFiles > 1 : true,
+    thread: activeChannel
+      ? PROVIDER_CATALOG[activeChannel.provider].supportsThread
+      : selectedChannels.length > 0 &&
+        selectedChannels.every((c) => PROVIDER_CATALOG[c.provider].supportsThread),
+  };
   const activeSlides = activeChannel ? getEffectiveChannelState(activeChannel).items : globalSlides;
   const activeFirstComment = activeChannel
     ? getEffectiveChannelState(activeChannel).firstComment
     : globalFirstComment;
 
   function updateActiveSlides(updater: (prev: SlideItem[]) => SlideItem[]) {
-    if (!activeChannel) {
+    if (!activeChannel || editsShared) {
       setGlobalSlides((prev) => updater(prev));
     } else {
       setOverrides((prev) => {
@@ -220,7 +248,7 @@ export function ComposerModal({
   }
 
   function updateActiveFirstComment(val: string) {
-    if (!activeChannel) {
+    if (!activeChannel || editsShared) {
       setGlobalFirstComment(val);
     } else {
       setOverrides((prev) => {
@@ -241,11 +269,12 @@ export function ComposerModal({
     });
   }
 
-  function updateYouTubePrivacy(channelId: string, privacyStatus: 'public' | 'unlisted' | 'private') {
+  function updateChannelSettings(channelId: string, patch: VariantSettings) {
     setOverrides((prev) => {
       const ch = channels.find((c) => c.id === channelId)!;
-      const current = getEffectiveChannelState(ch);
-      return { ...prev, [channelId]: { ...current, privacyStatus } };
+      // Read from prev: a thumbnail upload can finish after other options were changed.
+      const current = prev[channelId] ?? getEffectiveChannelState(ch);
+      return { ...prev, [channelId]: { ...current, settings: { ...current.settings, ...patch } } };
     });
   }
 
@@ -274,9 +303,7 @@ export function ComposerModal({
         setLocalUploadedAssets((prev) => [uploaded, ...prev]);
         updateActiveSlides((prev) =>
           prev.map((slide, idx) =>
-            idx === 0
-              ? { ...slide, mediaIds: [...slide.mediaIds, uploaded.id] }
-              : slide
+            idx === 0 ? { ...slide, mediaIds: [...slide.mediaIds, uploaded.id] } : slide
           )
         );
       }
@@ -292,9 +319,7 @@ export function ComposerModal({
   function insertSignature(content: string) {
     updateActiveSlides((prev) =>
       prev.map((slide, idx) =>
-        idx === prev.length - 1
-          ? { ...slide, text: `${slide.text.trimEnd()}\n\n${content}`.trim() }
-          : slide
+        idx === prev.length - 1 ? { ...slide, text: `${slide.text.trimEnd()}\n\n${content}`.trim() } : slide
       )
     );
   }
@@ -311,11 +336,9 @@ export function ComposerModal({
 
   const validationByChannel = selectedChannels.map((ch) => {
     const st = getEffectiveChannelState(ch);
-    const kinds: Record<string, 'image' | 'video'> = {};
-    for (const a of allAssets) kinds[a.id] = a.kind;
     return {
       channel: ch,
-      issues: validateVariantContent(ch.provider, st.format, st.items, kinds),
+      issues: validateVariantContent(ch.provider, st.format, st.items, assetMap),
     };
   });
 
@@ -324,6 +347,12 @@ export function ComposerModal({
       .filter((i) => i.severity === 'error')
       .map((i) => `${PROVIDER_CATALOG[v.channel.provider].shortName}: ${i.message}`)
   );
+
+  const youtubeTooLong = selectedChannels.some((ch) => {
+    if (ch.provider !== 'youtube') return false;
+    return youtubeTagsLength(getEffectiveChannelState(ch).settings.tags ?? []) > YOUTUBE_TAGS_MAX;
+  });
+  if (youtubeTooLong) blockingErrors.push(`YouTube: tags can be ${YOUTUBE_TAGS_MAX} characters in total.`);
 
   async function submit(mode: 'DRAFT' | 'IN_REVIEW' | 'QUEUE' | 'SCHEDULE' | 'PUBLISH_NOW') {
     setError(null);
@@ -344,16 +373,14 @@ export function ComposerModal({
     try {
       const variants = selectedChannels.map((ch) => {
         const st = getEffectiveChannelState(ch);
+        const form = getPostForm(ch.provider, st.format);
         return {
           channelId: ch.id,
           format: st.format,
-          items: st.items,
-          firstComment: st.firstComment.trim() || null,
+          items: form.captionLabel ? st.items : st.items.map((item) => ({ ...item, text: '' })),
+          firstComment: (form.firstComment && st.firstComment.trim()) || null,
           firstCommentDelayMinutes: 0,
-          settings:
-            ch.provider === 'youtube'
-              ? { title: title.trim() || undefined, privacyStatus: st.privacyStatus ?? 'public' }
-              : {},
+          settings: form.title ? { ...st.settings, title: title.trim() || undefined } : st.settings,
         };
       });
 
@@ -365,9 +392,7 @@ export function ComposerModal({
           globalContent: globalSlides.map((s) => s.text).join('\n\n'),
           mode,
           scheduledAt:
-            mode === 'SCHEDULE' || mode === 'IN_REVIEW'
-              ? new Date(scheduledLocal).toISOString()
-              : null,
+            mode === 'SCHEDULE' || mode === 'IN_REVIEW' ? new Date(scheduledLocal).toISOString() : null,
           repeatInterval,
           tagIds: selectedTagIds,
           variants,
@@ -433,9 +458,7 @@ export function ComposerModal({
               </button>
             );
           })}
-          {channels.length === 0 && (
-            <span className="text-xs text-amber-800">Connect a channel first.</span>
-          )}
+          {channels.length === 0 && <span className="text-xs text-amber-800">Connect a channel first.</span>}
         </div>
 
         {/* Main 2-column body */}
@@ -456,40 +479,48 @@ export function ComposerModal({
               draggingOver ? 'bg-[#eef9f7]/50' : ''
             }`}
           >
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
-              <button
-                type="button"
-                onClick={() => setActiveTab('global')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                  activeTab === 'global'
-                    ? 'bg-[#141413] text-white'
-                    : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
-                }`}
-              >
-                All channels
-              </button>
-              {selectedChannels.map((ch) => {
-                const isCustom = overrides[ch.id]?.customized;
-                return (
-                  <button
-                    key={ch.id}
-                    type="button"
-                    onClick={() => setActiveTab(ch.id)}
-                    className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                      activeTab === ch.id
-                        ? 'bg-[#0f766e] text-white'
-                        : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
-                    }`}
-                  >
-                    <ProviderIcon provider={ch.provider} className="h-3 w-3" />
-                    <span>{PROVIDER_CATALOG[ch.provider].shortName}</span>
-                    {isCustom && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
-                  </button>
-                );
-              })}
-            </div>
+            {!soleChannel && (
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('global')}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                    activeTab === 'global'
+                      ? 'bg-[#141413] text-white'
+                      : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
+                  }`}
+                >
+                  All channels
+                </button>
+                {selectedChannels.map((ch) => {
+                  const isCustom = overrides[ch.id]?.customized;
+                  return (
+                    <button
+                      key={ch.id}
+                      type="button"
+                      onClick={() => setActiveTab(ch.id)}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+                        activeChannel?.id === ch.id
+                          ? 'bg-[#0f766e] text-white'
+                          : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
+                      }`}
+                    >
+                      <ProviderIcon provider={ch.provider} className="h-3 w-3" />
+                      <span>{PROVIDER_CATALOG[ch.provider].shortName}</span>
+                      {isCustom && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {activeChannel && (
+            {!activeChannel && selectedChannels.length > 1 && (
+              <p className="mt-3 text-[11px] text-[#5c5b56]">
+                This is shared by every channel. Open a channel above for its own options.
+              </p>
+            )}
+
+            {activeChannel && activeForm && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#f8f7f2] px-3 py-2 text-xs">
                 <div className="flex items-center gap-2">
                   <span className="font-medium text-[#5c5b56]">Format</span>
@@ -506,40 +537,29 @@ export function ComposerModal({
                             : 'border border-[#e5e4de] bg-white text-[#4a4a46]'
                         }`}
                       >
-                        {fmt}
+                        {getPostForm(activeChannel.provider, fmt).formatLabel}
                       </button>
                     );
                   })}
                 </div>
-                {activeChannel.provider === 'youtube' && (
-                  <select
-                    aria-label="YouTube visibility"
-                    value={getEffectiveChannelState(activeChannel).privacyStatus ?? 'public'}
-                    onChange={(e) =>
-                      updateYouTubePrivacy(
-                        activeChannel.id,
-                        e.target.value as 'public' | 'unlisted' | 'private'
-                      )
-                    }
-                    className="rounded border border-[#d4d3cb] bg-white px-2 py-0.5 text-xs"
-                  >
-                    <option value="public">Public</option>
-                    <option value="unlisted">Unlisted</option>
-                    <option value="private">Private</option>
-                  </select>
+                {activeForm.note && (
+                  <p className="basis-full text-[11px] text-[#5c5b56]">{activeForm.note}</p>
                 )}
               </div>
             )}
 
-            <div className="mt-3">
-              <input
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Title (also used as YouTube video title)"
-                className="w-full rounded-lg border border-[#e5e4de] px-3 py-1.5 text-xs text-[#141413] placeholder:text-[#5c5b56]"
-              />
-            </div>
+            {fields.title && (
+              <label className="mt-3 block text-xs font-medium text-[#4a4a46]">
+                {activeChannel ? 'Title' : 'YouTube title'}
+                <input
+                  type="text"
+                  value={title}
+                  maxLength={YOUTUBE_TITLE_MAX}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs text-[#141413]"
+                />
+              </label>
+            )}
 
             <div className="mt-3 space-y-3">
               {activeSlides.map((slide, idx) => {
@@ -548,17 +568,21 @@ export function ComposerModal({
                 return (
                   <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
                     <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
-                      <span>{activeSlides.length > 1 ? `Part ${idx + 1} of ${activeSlides.length}` : 'Caption'}</span>
+                      <span>
+                        {activeSlides.length > 1
+                          ? `Part ${idx + 1} of ${activeSlides.length}`
+                          : (fields.caption ?? 'Media')}
+                      </span>
                       <div className="flex items-center gap-2">
-                        <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
-                          {slide.text.length} / {limit}
-                        </span>
+                        {fields.caption && (
+                          <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
+                            {slide.text.length} / {limit}
+                          </span>
+                        )}
                         {activeSlides.length > 1 && (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            onClick={() => updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))}
                             aria-label="Remove thread item"
                             className="text-red-600"
                           >
@@ -567,17 +591,29 @@ export function ComposerModal({
                         )}
                       </div>
                     </div>
-                    <textarea
-                      rows={idx === 0 ? 5 : 3}
-                      value={slide.text}
-                      onChange={(e) =>
-                        updateActiveSlides((prev) =>
-                          prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
-                        )
-                      }
-                      placeholder="Write your caption or drop a video anywhere here..."
-                      className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
-                    />
+                    {fields.caption && (
+                      <textarea
+                        rows={idx === 0 ? 5 : 3}
+                        value={slide.text}
+                        onChange={(e) =>
+                          updateActiveSlides((prev) =>
+                            prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
+                          )
+                        }
+                        aria-label={fields.caption}
+                        placeholder={
+                          fields.media
+                            ? 'Write here, or drop your media anywhere in this panel'
+                            : 'Write here'
+                        }
+                        className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
+                      />
+                    )}
+                    {!fields.caption && slide.mediaIds.length === 0 && (
+                      <p className="py-4 text-center text-xs text-[#5c5b56]">
+                        Upload your media below or drop it here.
+                      </p>
+                    )}
                     {slide.mediaIds.length > 0 && (
                       <div className="mt-2 flex flex-wrap gap-2">
                         {slide.mediaIds.map((mid) => {
@@ -589,11 +625,7 @@ export function ComposerModal({
                               className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#141413]"
                             >
                               {asset.kind === 'video' ? (
-                                <video
-                                  src={asset.public_url}
-                                  muted
-                                  className="h-full w-full object-cover"
-                                />
+                                <video src={asset.public_url} muted className="h-full w-full object-cover" />
                               ) : (
                                 <img
                                   src={asset.public_url}
@@ -628,42 +660,52 @@ export function ComposerModal({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="video/mp4,video/quicktime,video/webm,image/jpeg,image/png,image/webp,image/gif"
-                multiple
+                accept={`video/mp4,video/quicktime,video/webm${fields.videoOnly ? '' : ',image/jpeg,image/png,image/webp,image/gif'}`}
+                multiple={fields.multiple}
                 onChange={(e) => handleDirectUpload(e.target.files)}
                 className="hidden"
               />
-              <button
-                type="button"
-                disabled={uploadingMedia}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {uploadingMedia ? `Uploading ${uploadPercent}%` : 'Upload Video / Image'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowMediaPicker((s) => !s)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-              >
-                <ImagePlus className="h-3.5 w-3.5" />
-                Library ({activeSlides[0]?.mediaIds.length ?? 0})
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  updateActiveSlides((prev) => [
-                    ...prev,
-                    { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
-                  ])
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Thread
-              </button>
-              {signatures.length > 0 && (
+              {fields.media && (
+                <>
+                  <button
+                    type="button"
+                    disabled={uploadingMedia}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {uploadingMedia
+                      ? `Uploading ${uploadPercent}%`
+                      : fields.videoOnly
+                        ? 'Upload video'
+                        : 'Upload Video / Image'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaPicker((s) => !s)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    Library ({activeSlides[0]?.mediaIds.length ?? 0})
+                  </button>
+                </>
+              )}
+              {fields.thread && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateActiveSlides((prev) => [
+                      ...prev,
+                      { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Thread
+                </button>
+              )}
+              {fields.caption && signatures.length > 0 && (
                 <select
                   aria-label="Insert signature"
                   defaultValue=""
@@ -684,41 +726,43 @@ export function ComposerModal({
               )}
             </div>
 
-            {showMediaPicker && (
+            {showMediaPicker && fields.media && (
               <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-3">
                 {allAssets.length > 0 ? (
                   <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                    {allAssets.map((asset) => {
-                      const picked = activeSlides[0]?.mediaIds.includes(asset.id);
-                      return (
-                        <button
-                          key={asset.id}
-                          type="button"
-                          onClick={() => attachAssetToFirstSlide(asset.id)}
-                          className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
-                            picked ? 'border-[#0f766e]' : 'border-transparent'
-                          }`}
-                        >
-                          {asset.kind === 'video' ? (
-                            <div className="flex h-full w-full flex-col items-center justify-center text-white">
-                              <Film className="h-5 w-5" />
-                              <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
-                            </div>
-                          ) : (
-                            <img
-                              src={asset.public_url}
-                              alt={asset.filename}
-                              className="h-full w-full object-cover"
-                            />
-                          )}
-                          {picked && (
-                            <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
-                              <Check className="h-2.5 w-2.5" />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
+                    {allAssets
+                      .filter((a) => !fields.videoOnly || a.kind === 'video')
+                      .map((asset) => {
+                        const picked = activeSlides[0]?.mediaIds.includes(asset.id);
+                        return (
+                          <button
+                            key={asset.id}
+                            type="button"
+                            onClick={() => attachAssetToFirstSlide(asset.id)}
+                            className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
+                              picked ? 'border-[#0f766e]' : 'border-transparent'
+                            }`}
+                          >
+                            {asset.kind === 'video' ? (
+                              <div className="flex h-full w-full flex-col items-center justify-center text-white">
+                                <Film className="h-5 w-5" />
+                                <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
+                              </div>
+                            ) : (
+                              <img
+                                src={asset.public_url}
+                                alt={asset.filename}
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                            {picked && (
+                              <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
+                                <Check className="h-2.5 w-2.5" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                   </div>
                 ) : (
                   <p className="text-xs text-[#5c5b56]">No uploaded files yet.</p>
@@ -726,24 +770,45 @@ export function ComposerModal({
               </div>
             )}
 
-            <div className="mt-4">
-              <label className="flex items-center gap-1.5 text-xs font-medium text-[#4a4a46]" htmlFor="first-cmt">
-                <MessageSquarePlus className="h-3.5 w-3.5 text-[#5c5b56]" />
-                First comment
-              </label>
-              <input
-                id="first-cmt"
-                type="text"
-                value={activeFirstComment}
-                onChange={(e) => updateActiveFirstComment(e.target.value)}
-                placeholder="Optional hashtags or link posted right after publish"
-                className="mt-1 w-full rounded-lg border border-[#e5e4de] bg-white px-3 py-1.5 text-xs text-[#141413]"
+            {activeChannel && (
+              <PlatformOptions
+                key={activeChannel.id}
+                provider={activeChannel.provider}
+                format={getEffectiveChannelState(activeChannel).format}
+                settings={getEffectiveChannelState(activeChannel).settings}
+                attachedKinds={(activeSlides[0]?.mediaIds ?? []).flatMap((id) => assetMap[id]?.kind ?? [])}
+                assetMap={assetMap}
+                onChange={(patch) => updateChannelSettings(activeChannel.id, patch)}
+                onAssetUploaded={(asset) => setLocalUploadedAssets((prev) => [asset, ...prev])}
               />
-            </div>
+            )}
+
+            {fields.firstComment && (
+              <div className="mt-4">
+                <label
+                  className="flex items-center gap-1.5 text-xs font-medium text-[#4a4a46]"
+                  htmlFor="first-cmt"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5 text-[#5c5b56]" />
+                  First comment
+                </label>
+                <input
+                  id="first-cmt"
+                  type="text"
+                  value={activeFirstComment}
+                  onChange={(e) => updateActiveFirstComment(e.target.value)}
+                  placeholder="Optional hashtags or link posted right after publish"
+                  className="mt-1 w-full rounded-lg border border-[#e5e4de] bg-white px-3 py-1.5 text-xs text-[#141413]"
+                />
+              </div>
+            )}
 
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]" htmlFor="sched-dt">
+                <label
+                  className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
+                  htmlFor="sched-dt"
+                >
                   <CalendarClock className="h-3.5 w-3.5 text-[#5c5b56]" />
                   Schedule
                 </label>
@@ -756,7 +821,10 @@ export function ComposerModal({
                 />
               </div>
               <div>
-                <label className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]" htmlFor="repeat-sel">
+                <label
+                  className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
+                  htmlFor="repeat-sel"
+                >
                   <Repeat className="h-3.5 w-3.5 text-[#5c5b56]" />
                   Repeat
                 </label>
@@ -788,7 +856,9 @@ export function ComposerModal({
                         )
                       }
                       className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                        active ? 'border-[#141413] bg-[#141413] text-white' : 'border-[#e5e4de] bg-white text-[#4a4a46]'
+                        active
+                          ? 'border-[#141413] bg-[#141413] text-white'
+                          : 'border-[#e5e4de] bg-white text-[#4a4a46]'
                       }`}
                     >
                       <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
@@ -806,90 +876,42 @@ export function ComposerModal({
               <h3 className="text-xs font-semibold text-[#4a4a46]">Preview</h3>
               {previewChannel && previewCap && (
                 <span className="text-xs font-medium text-[#141413]">
-                  {previewCap.shortName} · {previewState?.format}
+                  {previewCap.shortName}
+                  {previewState &&
+                    ` · ${getPostForm(previewChannel.provider, previewState.format).formatLabel}`}
                 </span>
               )}
             </div>
 
             {previewChannel && previewState ? (
               <div className="mt-3 space-y-3">
-                {previewState.items.map((slide, idx) => (
-                  <div
-                    key={slide.id}
-                    className="overflow-hidden rounded-xl border border-[#e5e4de] bg-white"
-                  >
-                    <div className="flex items-center gap-2.5 border-b border-[#f1f0ea] px-3.5 py-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#141413] text-xs font-semibold text-white">
-                        {previewChannel.username.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-semibold text-[#141413]">
-                          {previewChannel.display_name}
-                        </p>
-                        <p className="truncate text-[11px] text-[#5c5b56]">
-                          @{previewChannel.username}
-                        </p>
-                      </div>
-                      {previewState.items.length > 1 && (
-                        <span className="rounded bg-[#f1f0ea] px-1.5 py-0.5 text-[10px] font-medium text-[#4a4a46] tabular-nums">
-                          {idx + 1}/{previewState.items.length}
-                        </span>
-                      )}
-                    </div>
+                <PlatformPreview
+                  channel={previewChannel}
+                  form={getPostForm(previewChannel.provider, previewState.format)}
+                  items={previewState.items}
+                  firstComment={previewState.firstComment}
+                  title={title}
+                  settings={previewState.settings}
+                  assetMap={assetMap}
+                />
 
-                    {slide.mediaIds.length > 0 && assetMap[slide.mediaIds[0]!] && (
-                      <div className="aspect-square max-h-64 w-full overflow-hidden bg-[#141413]">
-                        {assetMap[slide.mediaIds[0]!]!.kind === 'video' ? (
-                          <video
-                            src={assetMap[slide.mediaIds[0]!]!.public_url}
-                            controls
-                            className="h-full w-full object-contain"
-                          />
-                        ) : (
-                          <img
-                            src={assetMap[slide.mediaIds[0]!]!.public_url}
-                            alt="Post preview media"
-                            className="h-full w-full object-cover"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    <div className="px-3.5 py-3">
-                      <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#141413]">
-                        {slide.text || (
-                          <span className="text-[#5c5b56]">Caption preview...</span>
-                        )}
-                      </p>
-                      {idx === previewState.items.length - 1 && previewState.firstComment.trim() && (
-                        <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] px-2.5 py-2 text-[11px] text-[#4a4a46]">
-                          <span className="font-semibold text-[#141413]">First comment: </span>
-                          {previewState.firstComment}
-                        </div>
-                      )}
+                {(showChecks || hasDraftInput) && validationByChannel.some((v) => v.issues.length > 0) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      <span>Checks</span>
                     </div>
+                    <ul className="mt-1.5 space-y-1">
+                      {validationByChannel.flatMap((v) =>
+                        v.issues.map((issue, i) => (
+                          <li key={`${v.channel.id}-${i}`} className="text-[11px]">
+                            <strong>{PROVIDER_CATALOG[v.channel.provider].shortName}:</strong> {issue.message}
+                          </li>
+                        ))
+                      )}
+                    </ul>
                   </div>
-                ))}
-
-                {(showChecks || hasDraftInput) &&
-                  validationByChannel.some((v) => v.issues.length > 0) && (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                      <div className="flex items-center gap-1.5 font-semibold">
-                        <AlertCircle className="h-3.5 w-3.5" />
-                        <span>Checks</span>
-                      </div>
-                      <ul className="mt-1.5 space-y-1">
-                        {validationByChannel.flatMap((v) =>
-                          v.issues.map((issue, i) => (
-                            <li key={`${v.channel.id}-${i}`} className="text-[11px]">
-                              <strong>{PROVIDER_CATALOG[v.channel.provider].shortName}:</strong>{' '}
-                              {issue.message}
-                            </li>
-                          ))
-                        )}
-                      </ul>
-                    </div>
-                  )}
+                )}
               </div>
             ) : (
               <div className="mt-6 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">

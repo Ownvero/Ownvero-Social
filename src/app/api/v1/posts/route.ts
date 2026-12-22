@@ -6,6 +6,7 @@ import { computeNextQueueSlot } from '@/server/domain/queue';
 import { publishPostNow, type PublishOutcome } from '@/server/scheduler';
 import {
   CreatePostSchema,
+  PROVIDER_CATALOG,
   validateVariantContent,
   type PostingSlot,
   type ProviderId,
@@ -133,14 +134,24 @@ export async function POST(req: NextRequest) {
     );
     const channelMap = new Map(chRes.rows.map((c) => [c.id, c]));
 
+    const mediaIds = [
+      ...new Set(input.variants.flatMap((v) => v.items.flatMap((i) => i.mediaIds))),
+    ];
+    const mediaRes = await db.query<{ id: string; kind: 'image' | 'video'; bytes: number }>(
+      'SELECT id, kind, bytes FROM media_assets WHERE workspace_id = $1 AND id = ANY($2::text[])',
+      [guard.ctx.workspace.id, mediaIds]
+    );
+    const mediaById = Object.fromEntries(mediaRes.rows.map((m) => [m.id, m]));
+
     // Validate all selected channels belong to workspace & pass provider content rules
     for (const variant of input.variants) {
       const ch = channelMap.get(variant.channelId);
       if (!ch) return fail(`Channel ${variant.channelId} not found in active workspace.`, 400);
-      const issues = validateVariantContent(ch.provider, variant.format, variant.items);
+      if (input.mode === 'DRAFT') continue; // Drafts may be unfinished.
+      const issues = validateVariantContent(ch.provider, variant.format, variant.items, mediaById);
       const errors = issues.filter((i) => i.severity === 'error');
       if (errors.length > 0) {
-        return fail(errors[0]!.message, 400, { issues });
+        return fail(`${PROVIDER_CATALOG[ch.provider].shortName}: ${errors[0]!.message}`, 400, { issues });
       }
     }
 

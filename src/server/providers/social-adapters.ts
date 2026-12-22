@@ -7,6 +7,7 @@ import {
   type OAuthStartParams,
   type PublishRequest,
   type PublishResult,
+  type ResolvedMediaItem,
   type SocialProviderAdapter,
 } from './types';
 import { openMediaForUpload, type UploadSource } from '../media';
@@ -103,6 +104,35 @@ async function uploadToYouTubeSession(
     if (++stalls > YOUTUBE_MAX_STALLS) throw new Error(`YouTube upload failed (${failure})`);
     await new Promise((r) => setTimeout(r, retryDelayMs * 2 ** (stalls - 1)));
     resuming = true;
+  }
+}
+
+/** The video is already live here, so a thumbnail problem is reported and never thrown. */
+async function setYouTubeThumbnail(
+  videoId: string,
+  image: ResolvedMediaItem | undefined,
+  accessToken: string
+): Promise<string | undefined> {
+  try {
+    if (!image) throw new Error('the image is no longer in your media library');
+    const source = await openMediaForUpload(image.publicUrl);
+    try {
+      if (source.size > 2 * 1024 * 1024) throw new Error('the image is larger than 2 MB');
+      const res = await fetch(
+        `https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(videoId)}`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': image.mimeType },
+          body: await source.read(0, source.size),
+        }
+      );
+      if (!res.ok) throw new Error(await describeYouTubeError(res));
+      return undefined;
+    } finally {
+      await source.close();
+    }
+  } catch (err) {
+    return `The thumbnail was not applied (${err instanceof Error ? err.message : 'unknown error'}). Add it in YouTube Studio.`;
   }
 }
 
@@ -277,7 +307,7 @@ export const tiktokAdapter: SocialProviderAdapter = {
         body: JSON.stringify({
           post_info: {
             title: slide.text.slice(0, 2200),
-            privacy_level: (input.settings.privacyLevel as string) || 'PUBLIC_TO_EVERYONE',
+            privacy_level: 'PUBLIC_TO_EVERYONE',
             disable_duet: false,
             disable_comment: false,
             disable_stitch: false,
@@ -385,13 +415,22 @@ export const youtubeAdapter: SocialProviderAdapter = {
     // YouTube rejects angle brackets in both fields.
     const clean = (value: string) => value.replace(/[<>]/g, '');
     const title =
-      clean((input.settings.title as string) || slide.text.split('\n')[0] || '').trim().slice(0, 100) ||
+      clean(input.settings.title || slide.text.split('\n')[0] || '').trim().slice(0, 100) ||
       'Untitled Video';
 
     const source = await openMediaForUpload(video.publicUrl);
     try {
+      const { settings } = input;
+      const initUrl = new URL('https://www.googleapis.com/upload/youtube/v3/videos');
+      initUrl.searchParams.set('uploadType', 'resumable');
+      initUrl.searchParams.set(
+        'part',
+        settings.paidPromotion ? 'snippet,status,paidProductPlacementDetails' : 'snippet,status'
+      );
+      initUrl.searchParams.set('notifySubscribers', String(settings.notifySubscribers !== false));
+      const tags = (settings.tags ?? []).map((t) => clean(t).trim()).filter(Boolean);
       const initRes = await fetch(
-        'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status',
+        initUrl.toString(),
         {
           method: 'POST',
           headers: {
@@ -401,8 +440,20 @@ export const youtubeAdapter: SocialProviderAdapter = {
             'X-Upload-Content-Type': video.mimeType,
           },
           body: JSON.stringify({
-            snippet: { title, description: clean(slide.text), categoryId: '22' },
-            status: { privacyStatus: (input.settings.privacyStatus as string) || 'public' },
+            snippet: {
+              title,
+              description: clean(slide.text),
+              categoryId: settings.categoryId || '22',
+              ...(tags.length ? { tags } : {}),
+            },
+            status: {
+              privacyStatus: settings.privacyStatus || 'public',
+              selfDeclaredMadeForKids: settings.madeForKids === true,
+              ...(settings.containsSyntheticMedia ? { containsSyntheticMedia: true } : {}),
+            },
+            ...(settings.paidPromotion
+              ? { paidProductPlacementDetails: { hasPaidProductPlacement: true } }
+              : {}),
           }),
         }
       );
@@ -414,7 +465,11 @@ export const youtubeAdapter: SocialProviderAdapter = {
         throw new Error(message);
       }
       const videoId = await uploadToYouTubeSession(uploadLocation, source, video.mimeType);
-      return { externalPostId: videoId, externalUrl: `https://youtube.com/watch?v=${videoId}` };
+      const warning =
+        settings.thumbnailMediaId && input.format !== 'SHORT'
+          ? await setYouTubeThumbnail(videoId, input.mediaById[settings.thumbnailMediaId], input.accessToken)
+          : undefined;
+      return { externalPostId: videoId, externalUrl: `https://youtube.com/watch?v=${videoId}`, warning };
     } finally {
       await source.close();
     }

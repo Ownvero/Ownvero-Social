@@ -15,6 +15,7 @@ import {
   type ProviderId,
   type RepeatInterval,
   type SlideItem,
+  type VariantSettings,
 } from '@/shared/contracts';
 
 interface ClaimedVariant {
@@ -25,7 +26,7 @@ interface ClaimedVariant {
   provider: ProviderId;
   format: PostFormat;
   items: SlideItem[];
-  settings: Record<string, unknown>;
+  settings: VariantSettings;
   first_comment: string | null;
   attempt_count: number;
   scheduled_at: string | null;
@@ -313,7 +314,10 @@ export async function processDueVariants(
 
         // Resolve all media IDs referenced in slides
         const items = Array.isArray(variant.items) ? variant.items : [];
-        const allMediaIds = [...new Set(items.flatMap((i) => i.mediaIds ?? []))];
+        const thumbnailId = variant.settings?.thumbnailMediaId;
+      const allMediaIds = [
+        ...new Set([...items.flatMap((i) => i.mediaIds ?? []), ...(thumbnailId ? [thumbnailId] : [])]),
+      ];
         const mediaById: Record<string, ResolvedMediaItem> = {};
         if (allMediaIds.length > 0) {
           const medRes = await db.query<{
@@ -383,10 +387,10 @@ export async function processDueVariants(
              external_url = $2,
              first_comment_external_id = $3,
              lease_until = NULL,
-             last_error = NULL,
+             last_error = $5,
              updated_at = NOW()
          WHERE id = $4`,
-          [result.externalPostId, result.externalUrl, result.firstCommentExternalId ?? null, variant.id]
+          [result.externalPostId, result.externalUrl, result.firstCommentExternalId ?? null, variant.id, result.warning?.slice(0, 1000) ?? null]
         );
 
         const postStatus = await syncParentPostStatus(db, variant.post_id);
@@ -487,5 +491,9 @@ export async function publishPostNow(db: DbClient, postId: string): Promise<Publ
         `${PROVIDER_CATALOG[v.provider].shortName}: ${v.last_error}${v.status === 'QUEUED' ? ' (will retry automatically)' : ''}`
     );
   if (errors.length > 0) return { state: 'failed', errors };
-  return { state: res.rows.every((v) => v.status === 'PUBLISHED') ? 'published' : 'in_progress', errors };
+  if (!res.rows.every((v) => v.status === 'PUBLISHED')) return { state: 'in_progress', errors };
+  const warnings = res.rows.flatMap((v) =>
+    v.last_error ? [`${PROVIDER_CATALOG[v.provider].shortName}: ${v.last_error}`] : []
+  );
+  return { state: 'published', errors: warnings };
 }

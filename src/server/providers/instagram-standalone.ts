@@ -157,6 +157,8 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
     );
   }
 
+  const { settings } = input;
+  const collaborators = settings.collaborators?.length ? { collaborators: settings.collaborators } : {};
   let creationId: string;
 
   if (media.length > 1 || input.format === 'CAROUSEL') {
@@ -187,16 +189,15 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
         media_type: 'CAROUSEL',
         children: childIds.join(','),
         caption: slide.text,
+        ...collaborators,
         access_token: input.accessToken,
       }),
     });
     creationId = parent.id;
   } else {
     const single = media[0]!;
-    const body: Record<string, unknown> = {
-      caption: slide.text,
-      access_token: input.accessToken,
-    };
+    const body: Record<string, unknown> = { access_token: input.accessToken };
+    if (input.format !== 'STORY') Object.assign(body, { caption: slide.text }, collaborators);
     if (input.format === 'STORY') {
       body.media_type = 'STORIES';
       if (single.kind === 'video') body.video_url = single.publicUrl;
@@ -204,9 +205,12 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
     } else if (single.kind === 'video' || input.format === 'REEL') {
       body.media_type = 'REELS';
       body.video_url = single.publicUrl;
-      if (input.settings.shareToFeed !== false) body.share_to_feed = true;
+      if (settings.coverSeconds) body.thumb_offset = Math.round(settings.coverSeconds * 1000);
+      if (settings.trialReel) body.trial_params = { graduation_strategy: 'MANUAL' };
+      else body.share_to_feed = settings.shareToFeed !== false;
     } else {
       body.image_url = single.publicUrl;
+      if (settings.altText?.trim()) body.alt_text = settings.altText.trim();
     }
     const created = await fetchJsonOrThrow<{ id: string }>(`${base}/${input.externalAccountId}/media`, {
       method: 'POST',
