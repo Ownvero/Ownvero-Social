@@ -10,6 +10,7 @@ import {
   Film,
   ImagePlus,
   MessageSquarePlus,
+  Pencil,
   Plus,
   Repeat,
   Send,
@@ -31,6 +32,8 @@ import { PlatformOptions } from './PlatformOptions';
 import { PlatformPreview } from './PlatformPreview';
 import { ProviderIcon } from './ProviderBadge';
 import { noticeFromPublish, type Notice } from './publishNotice';
+import { StoryEditor } from './story/StoryEditor';
+import type { StoryDoc } from './story/storyDoc';
 import { uploadMedia } from './uploadMedia';
 
 interface ComposerModalProps {
@@ -75,6 +78,9 @@ export function ComposerModal({
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [uploadPercent, setUploadPercent] = useState(0);
   const initialized = useRef(false);
+  const [editingStoryId, setEditingStoryId] = useState<string | null>(null);
+  /** Finished Story pictures by id, with what is needed to open them again with everything movable. */
+  const [storyEdits, setStoryEdits] = useState<Record<string, { source: MediaAsset; doc: StoryDoc }>>({});
   const [draggingOver, setDraggingOver] = useState(false);
   const [selectedChannelIds, setSelectedChannelIds] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<string>('global');
@@ -99,6 +105,7 @@ export function ComposerModal({
     if (initialized.current) return;
     initialized.current = true;
     setError(null);
+    setEditingStoryId(null);
     setBusyMode(null);
     setActiveTab('global');
     setShowChecks(false);
@@ -225,6 +232,9 @@ export function ComposerModal({
         selectedChannels.every((c) => PROVIDER_CATALOG[c.provider].supportsThread),
   };
   const activeSlides = activeChannel ? getEffectiveChannelState(activeChannel).items : globalSlides;
+  const isStory = activeChannel !== null && getEffectiveChannelState(activeChannel).format === 'STORY';
+  const storyMedia = isStory ? assetMap[activeSlides[0]?.mediaIds[0] ?? ''] : undefined;
+  const editingAsset = editingStoryId ? assetMap[editingStoryId] : undefined;
   const activeFirstComment = activeChannel
     ? getEffectiveChannelState(activeChannel).firstComment
     : globalFirstComment;
@@ -314,6 +324,22 @@ export function ComposerModal({
       setUploadingMedia(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  }
+
+  function handleStorySaved(edited: MediaAsset, doc: StoryDoc) {
+    const replacedId = editingStoryId;
+    if (!replacedId) return;
+    const source = storyEdits[replacedId]?.source ?? assetMap[replacedId]!;
+    setStoryEdits((prev) => ({ ...prev, [edited.id]: { source, doc } }));
+    setLocalUploadedAssets((prev) => [edited, ...prev]);
+    updateActiveSlides((prev) =>
+      prev.map((slide) => ({
+        ...slide,
+        mediaIds: slide.mediaIds.map((id) => (id === replacedId ? edited.id : id)),
+      }))
+    );
+    setEditingStoryId(null);
+    onMediaUploaded?.();
   }
 
   function insertSignature(content: string) {
@@ -414,218 +440,363 @@ export function ComposerModal({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Create and schedule post"
-    >
-      <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-3.5">
-          <h2 className="text-sm font-semibold text-[#141413]">Create Post</h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close composer"
-            className="rounded-lg p-1.5 text-[#4a4a46] hover:bg-[#f1f0ea]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+    <>
+      <div
+        inert={editingAsset !== undefined}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Create and schedule post"
+      >
+        <div className="flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#e5e4de] bg-white shadow-xl">
+          {/* Header */}
+          <div className="flex items-center justify-between border-b border-[#e5e4de] px-5 py-3.5">
+            <h2 className="text-sm font-semibold text-[#141413]">Create Post</h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close composer"
+              className="rounded-lg p-1.5 text-[#4a4a46] hover:bg-[#f1f0ea]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
 
-        {/* Channel Picker */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#e5e4de] bg-[#f8f7f2] px-5 py-2.5">
-          <span className="text-xs font-medium text-[#5c5b56]">Publish to</span>
-          {channels.map((ch) => {
-            const active = selectedChannelIds.includes(ch.id);
-            return (
-              <button
-                key={ch.id}
-                type="button"
-                onClick={() => toggleChannel(ch.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  active
-                    ? 'border-[#0f766e] bg-[#eef9f7] text-[#0f766e]'
-                    : 'border-[#e5e4de] bg-white text-[#4a4a46] hover:border-[#d4d3cb]'
-                }`}
-              >
-                <ProviderIcon provider={ch.provider} className="h-3.5 w-3.5" />
-                <span>
-                  {PROVIDER_CATALOG[ch.provider].shortName} · @{ch.username}
-                </span>
-                {active && <Check className="h-3 w-3" />}
-              </button>
-            );
-          })}
-          {channels.length === 0 && <span className="text-xs text-amber-800">Connect a channel first.</span>}
-        </div>
-
-        {/* Main 2-column body */}
-        <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
-          {/* Left: Editor */}
-          <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDraggingOver(true);
-            }}
-            onDragLeave={() => setDraggingOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDraggingOver(false);
-              void handleDirectUpload(e.dataTransfer.files);
-            }}
-            className={`flex flex-col border-b border-[#e5e4de] p-5 transition lg:col-span-7 lg:border-r lg:border-b-0 ${
-              draggingOver ? 'bg-[#eef9f7]/50' : ''
-            }`}
-          >
-            {!soleChannel && (
-              <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
+          {/* Channel Picker */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-[#e5e4de] bg-[#f8f7f2] px-5 py-2.5">
+            <span className="text-xs font-medium text-[#5c5b56]">Publish to</span>
+            {channels.map((ch) => {
+              const active = selectedChannelIds.includes(ch.id);
+              return (
                 <button
+                  key={ch.id}
                   type="button"
-                  onClick={() => setActiveTab('global')}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    activeTab === 'global'
-                      ? 'bg-[#141413] text-white'
-                      : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
+                  onClick={() => toggleChannel(ch.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                    active
+                      ? 'border-[#0f766e] bg-[#eef9f7] text-[#0f766e]'
+                      : 'border-[#e5e4de] bg-white text-[#4a4a46] hover:border-[#d4d3cb]'
                   }`}
                 >
-                  All channels
+                  <ProviderIcon provider={ch.provider} className="h-3.5 w-3.5" />
+                  <span>
+                    {PROVIDER_CATALOG[ch.provider].shortName} · @{ch.username}
+                  </span>
+                  {active && <Check className="h-3 w-3" />}
                 </button>
-                {selectedChannels.map((ch) => {
-                  const isCustom = overrides[ch.id]?.customized;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => setActiveTab(ch.id)}
-                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                        activeChannel?.id === ch.id
-                          ? 'bg-[#0f766e] text-white'
-                          : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
-                      }`}
-                    >
-                      <ProviderIcon provider={ch.provider} className="h-3 w-3" />
-                      <span>{PROVIDER_CATALOG[ch.provider].shortName}</span>
-                      {isCustom && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
-                    </button>
-                  );
-                })}
-              </div>
+              );
+            })}
+            {channels.length === 0 && (
+              <span className="text-xs text-amber-800">Connect a channel first.</span>
             )}
+          </div>
 
-            {!activeChannel && selectedChannels.length > 1 && (
-              <p className="mt-3 text-[11px] text-[#5c5b56]">
-                This is shared by every channel. Open a channel above for its own options.
-              </p>
-            )}
-
-            {activeChannel && activeForm && (
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#f8f7f2] px-3 py-2 text-xs">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium text-[#5c5b56]">Format</span>
-                  {PROVIDER_CATALOG[activeChannel.provider].formats.map((fmt) => {
-                    const currentFmt = getEffectiveChannelState(activeChannel).format;
+          {/* Main 2-column body */}
+          <div className="grid flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12">
+            {/* Left: Editor */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDraggingOver(true);
+              }}
+              onDragLeave={() => setDraggingOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDraggingOver(false);
+                void handleDirectUpload(e.dataTransfer.files);
+              }}
+              className={`flex flex-col border-b border-[#e5e4de] p-5 transition lg:col-span-7 lg:border-r lg:border-b-0 ${
+                draggingOver ? 'bg-[#eef9f7]/50' : ''
+              }`}
+            >
+              {!soleChannel && (
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-[#e5e4de] pb-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('global')}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium ${
+                      activeTab === 'global'
+                        ? 'bg-[#141413] text-white'
+                        : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
+                    }`}
+                  >
+                    All channels
+                  </button>
+                  {selectedChannels.map((ch) => {
+                    const isCustom = overrides[ch.id]?.customized;
                     return (
                       <button
-                        key={fmt}
+                        key={ch.id}
                         type="button"
-                        onClick={() => updateChannelFormat(activeChannel.id, fmt)}
-                        className={`rounded px-2 py-0.5 font-medium ${
-                          currentFmt === fmt
-                            ? 'bg-[#141413] text-white'
-                            : 'border border-[#e5e4de] bg-white text-[#4a4a46]'
+                        onClick={() => setActiveTab(ch.id)}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
+                          activeChannel?.id === ch.id
+                            ? 'bg-[#0f766e] text-white'
+                            : 'bg-[#f1f0ea] text-[#4a4a46] hover:text-[#141413]'
                         }`}
                       >
-                        {getPostForm(activeChannel.provider, fmt).formatLabel}
+                        <ProviderIcon provider={ch.provider} className="h-3 w-3" />
+                        <span>{PROVIDER_CATALOG[ch.provider].shortName}</span>
+                        {isCustom && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />}
                       </button>
                     );
                   })}
                 </div>
-                {activeForm.note && (
-                  <p className="basis-full text-[11px] text-[#5c5b56]">{activeForm.note}</p>
+              )}
+
+              {!activeChannel && selectedChannels.length > 1 && (
+                <p className="mt-3 text-[11px] text-[#5c5b56]">
+                  This is shared by every channel. Open a channel above for its own options.
+                </p>
+              )}
+
+              {activeChannel && activeForm && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#f8f7f2] px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium text-[#5c5b56]">Format</span>
+                    {PROVIDER_CATALOG[activeChannel.provider].formats.map((fmt) => {
+                      const currentFmt = getEffectiveChannelState(activeChannel).format;
+                      return (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => updateChannelFormat(activeChannel.id, fmt)}
+                          className={`rounded px-2 py-0.5 font-medium ${
+                            currentFmt === fmt
+                              ? 'bg-[#141413] text-white'
+                              : 'border border-[#e5e4de] bg-white text-[#4a4a46]'
+                          }`}
+                        >
+                          {getPostForm(activeChannel.provider, fmt).formatLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeForm.note && (
+                    <p className="basis-full text-[11px] text-[#5c5b56]">{activeForm.note}</p>
+                  )}
+                </div>
+              )}
+
+              {fields.title && (
+                <label className="mt-3 block text-xs font-medium text-[#4a4a46]">
+                  {activeChannel ? 'Title' : 'YouTube title'}
+                  <input
+                    type="text"
+                    value={title}
+                    maxLength={YOUTUBE_TITLE_MAX}
+                    onChange={(e) => setTitle(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs text-[#141413]"
+                  />
+                </label>
+              )}
+
+              <div className="mt-3 space-y-3">
+                {activeSlides.map((slide, idx) => {
+                  const limit = previewCap?.maxChars ?? 2200;
+                  const over = slide.text.length > limit;
+                  return (
+                    <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
+                        <span>
+                          {activeSlides.length > 1
+                            ? `Part ${idx + 1} of ${activeSlides.length}`
+                            : (fields.caption ?? 'Media')}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {fields.caption && (
+                            <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
+                              {slide.text.length} / {limit}
+                            </span>
+                          )}
+                          {activeSlides.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))}
+                              aria-label="Remove thread item"
+                              className="text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {fields.caption && (
+                        <textarea
+                          rows={idx === 0 ? 5 : 3}
+                          value={slide.text}
+                          onChange={(e) =>
+                            updateActiveSlides((prev) =>
+                              prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
+                            )
+                          }
+                          aria-label={fields.caption}
+                          placeholder={
+                            fields.media
+                              ? 'Write here, or drop your media anywhere in this panel'
+                              : 'Write here'
+                          }
+                          className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
+                        />
+                      )}
+                      {!fields.caption && slide.mediaIds.length === 0 && (
+                        <p className="py-4 text-center text-xs text-[#5c5b56]">
+                          Upload your media below or drop it here.
+                        </p>
+                      )}
+                      {slide.mediaIds.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {slide.mediaIds.map((mid) => {
+                            const asset = assetMap[mid];
+                            if (!asset) return null;
+                            return (
+                              <div
+                                key={mid}
+                                className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#141413]"
+                              >
+                                {asset.kind === 'video' ? (
+                                  <video
+                                    src={asset.public_url}
+                                    muted
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <img
+                                    src={asset.public_url}
+                                    alt={asset.filename}
+                                    className="h-full w-full object-cover"
+                                  />
+                                )}
+                                {asset.kind === 'video' && (
+                                  <span className="absolute bottom-0.5 left-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
+                                    VIDEO
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => attachAssetToFirstSlide(mid)}
+                                  className="absolute top-0.5 right-0.5 rounded bg-black/70 p-0.5 text-white"
+                                  aria-label="Remove media"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={`video/mp4,video/quicktime,video/webm${fields.videoOnly ? '' : ',image/jpeg,image/png,image/webp,image/gif'}`}
+                  multiple={fields.multiple}
+                  onChange={(e) => handleDirectUpload(e.target.files)}
+                  className="hidden"
+                />
+                {fields.media && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      {uploadingMedia
+                        ? `Uploading ${uploadPercent}%`
+                        : fields.videoOnly
+                          ? 'Upload video'
+                          : 'Upload Video / Image'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMediaPicker((s) => !s)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      Library ({activeSlides[0]?.mediaIds.length ?? 0})
+                    </button>
+                    {storyMedia?.kind === 'image' && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingStoryId(storyMedia.id)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#eef9f7] px-2.5 py-1.5 text-xs font-semibold text-[#0f766e] hover:bg-teal-100"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit story
+                      </button>
+                    )}
+                    {storyMedia?.kind === 'video' && (
+                      <span className="text-[11px] text-[#5c5b56]">
+                        Text and stickers can only be added to photos for now.
+                      </span>
+                    )}
+                  </>
+                )}
+                {fields.thread && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateActiveSlides((prev) => [
+                        ...prev,
+                        { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Thread
+                  </button>
+                )}
+                {fields.caption && signatures.length > 0 && (
+                  <select
+                    aria-label="Insert signature"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const sig = signatures.find((s) => s.id === e.target.value);
+                      if (sig) insertSignature(sig.content);
+                      e.target.value = '';
+                    }}
+                    className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#4a4a46]"
+                  >
+                    <option value="">Signature...</option>
+                    {signatures.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </div>
-            )}
 
-            {fields.title && (
-              <label className="mt-3 block text-xs font-medium text-[#4a4a46]">
-                {activeChannel ? 'Title' : 'YouTube title'}
-                <input
-                  type="text"
-                  value={title}
-                  maxLength={YOUTUBE_TITLE_MAX}
-                  onChange={(e) => setTitle(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-3 py-1.5 text-xs text-[#141413]"
-                />
-              </label>
-            )}
-
-            <div className="mt-3 space-y-3">
-              {activeSlides.map((slide, idx) => {
-                const limit = previewCap?.maxChars ?? 2200;
-                const over = slide.text.length > limit;
-                return (
-                  <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
-                    <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
-                      <span>
-                        {activeSlides.length > 1
-                          ? `Part ${idx + 1} of ${activeSlides.length}`
-                          : (fields.caption ?? 'Media')}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {fields.caption && (
-                          <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
-                            {slide.text.length} / {limit}
-                          </span>
-                        )}
-                        {activeSlides.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => updateActiveSlides((prev) => prev.filter((_, i) => i !== idx))}
-                            aria-label="Remove thread item"
-                            className="text-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {fields.caption && (
-                      <textarea
-                        rows={idx === 0 ? 5 : 3}
-                        value={slide.text}
-                        onChange={(e) =>
-                          updateActiveSlides((prev) =>
-                            prev.map((s, i) => (i === idx ? { ...s, text: e.target.value } : s))
-                          )
-                        }
-                        aria-label={fields.caption}
-                        placeholder={
-                          fields.media
-                            ? 'Write here, or drop your media anywhere in this panel'
-                            : 'Write here'
-                        }
-                        className="w-full resize-none border-0 bg-transparent text-sm text-[#141413] focus:outline-none"
-                      />
-                    )}
-                    {!fields.caption && slide.mediaIds.length === 0 && (
-                      <p className="py-4 text-center text-xs text-[#5c5b56]">
-                        Upload your media below or drop it here.
-                      </p>
-                    )}
-                    {slide.mediaIds.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-2">
-                        {slide.mediaIds.map((mid) => {
-                          const asset = assetMap[mid];
-                          if (!asset) return null;
+              {showMediaPicker && fields.media && (
+                <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-3">
+                  {allAssets.length > 0 ? (
+                    <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
+                      {allAssets
+                        .filter((a) => !fields.videoOnly || a.kind === 'video')
+                        .map((asset) => {
+                          const picked = activeSlides[0]?.mediaIds.includes(asset.id);
                           return (
-                            <div
-                              key={mid}
-                              className="group relative h-16 w-16 overflow-hidden rounded-md border border-[#e5e4de] bg-[#141413]"
+                            <button
+                              key={asset.id}
+                              type="button"
+                              onClick={() => attachAssetToFirstSlide(asset.id)}
+                              className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
+                                picked ? 'border-[#0f766e]' : 'border-transparent'
+                              }`}
                             >
                               {asset.kind === 'video' ? (
-                                <video src={asset.public_url} muted className="h-full w-full object-cover" />
+                                <div className="flex h-full w-full flex-col items-center justify-center text-white">
+                                  <Film className="h-5 w-5" />
+                                  <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
+                                </div>
                               ) : (
                                 <img
                                   src={asset.public_url}
@@ -633,345 +804,233 @@ export function ComposerModal({
                                   className="h-full w-full object-cover"
                                 />
                               )}
-                              {asset.kind === 'video' && (
-                                <span className="absolute bottom-0.5 left-0.5 rounded bg-black/75 px-1 py-0.5 text-[9px] font-semibold text-white">
-                                  VIDEO
+                              {picked && (
+                                <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
+                                  <Check className="h-2.5 w-2.5" />
                                 </span>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => attachAssetToFirstSlide(mid)}
-                                className="absolute top-0.5 right-0.5 rounded bg-black/70 p-0.5 text-white"
-                                aria-label="Remove media"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </div>
+                            </button>
                           );
                         })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={`video/mp4,video/quicktime,video/webm${fields.videoOnly ? '' : ',image/jpeg,image/png,image/webp,image/gif'}`}
-                multiple={fields.multiple}
-                onChange={(e) => handleDirectUpload(e.target.files)}
-                className="hidden"
-              />
-              {fields.media && (
-                <>
-                  <button
-                    type="button"
-                    disabled={uploadingMedia}
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0d5e58] disabled:opacity-60"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    {uploadingMedia
-                      ? `Uploading ${uploadPercent}%`
-                      : fields.videoOnly
-                        ? 'Upload video'
-                        : 'Upload Video / Image'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowMediaPicker((s) => !s)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-                  >
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    Library ({activeSlides[0]?.mediaIds.length ?? 0})
-                  </button>
-                </>
-              )}
-              {fields.thread && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    updateActiveSlides((prev) => [
-                      ...prev,
-                      { id: `slide_${Date.now()}`, text: '', mediaIds: [] },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Thread
-                </button>
-              )}
-              {fields.caption && signatures.length > 0 && (
-                <select
-                  aria-label="Insert signature"
-                  defaultValue=""
-                  onChange={(e) => {
-                    const sig = signatures.find((s) => s.id === e.target.value);
-                    if (sig) insertSignature(sig.content);
-                    e.target.value = '';
-                  }}
-                  className="rounded-lg border border-[#e5e4de] bg-white px-2.5 py-1.5 text-xs text-[#4a4a46]"
-                >
-                  <option value="">Signature...</option>
-                  {signatures.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-
-            {showMediaPicker && fields.media && (
-              <div className="mt-3 rounded-lg border border-[#e5e4de] bg-[#f8f7f2] p-3">
-                {allAssets.length > 0 ? (
-                  <div className="grid grid-cols-4 gap-2 sm:grid-cols-6">
-                    {allAssets
-                      .filter((a) => !fields.videoOnly || a.kind === 'video')
-                      .map((asset) => {
-                        const picked = activeSlides[0]?.mediaIds.includes(asset.id);
-                        return (
-                          <button
-                            key={asset.id}
-                            type="button"
-                            onClick={() => attachAssetToFirstSlide(asset.id)}
-                            className={`relative aspect-square overflow-hidden rounded-md border-2 bg-[#141413] ${
-                              picked ? 'border-[#0f766e]' : 'border-transparent'
-                            }`}
-                          >
-                            {asset.kind === 'video' ? (
-                              <div className="flex h-full w-full flex-col items-center justify-center text-white">
-                                <Film className="h-5 w-5" />
-                                <span className="mt-1 truncate px-1 text-[9px]">{asset.filename}</span>
-                              </div>
-                            ) : (
-                              <img
-                                src={asset.public_url}
-                                alt={asset.filename}
-                                className="h-full w-full object-cover"
-                              />
-                            )}
-                            {picked && (
-                              <span className="absolute right-1 bottom-1 rounded-full bg-[#0f766e] p-0.5 text-white">
-                                <Check className="h-2.5 w-2.5" />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                  </div>
-                ) : (
-                  <p className="text-xs text-[#5c5b56]">No uploaded files yet.</p>
-                )}
-              </div>
-            )}
-
-            {activeChannel && (
-              <PlatformOptions
-                key={activeChannel.id}
-                provider={activeChannel.provider}
-                format={getEffectiveChannelState(activeChannel).format}
-                settings={getEffectiveChannelState(activeChannel).settings}
-                attachedKinds={(activeSlides[0]?.mediaIds ?? []).flatMap((id) => assetMap[id]?.kind ?? [])}
-                assetMap={assetMap}
-                onChange={(patch) => updateChannelSettings(activeChannel.id, patch)}
-                onAssetUploaded={(asset) => setLocalUploadedAssets((prev) => [asset, ...prev])}
-              />
-            )}
-
-            {fields.firstComment && (
-              <div className="mt-4">
-                <label
-                  className="flex items-center gap-1.5 text-xs font-medium text-[#4a4a46]"
-                  htmlFor="first-cmt"
-                >
-                  <MessageSquarePlus className="h-3.5 w-3.5 text-[#5c5b56]" />
-                  First comment
-                </label>
-                <input
-                  id="first-cmt"
-                  type="text"
-                  value={activeFirstComment}
-                  onChange={(e) => updateActiveFirstComment(e.target.value)}
-                  placeholder="Optional hashtags or link posted right after publish"
-                  className="mt-1 w-full rounded-lg border border-[#e5e4de] bg-white px-3 py-1.5 text-xs text-[#141413]"
-                />
-              </div>
-            )}
-
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label
-                  className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
-                  htmlFor="sched-dt"
-                >
-                  <CalendarClock className="h-3.5 w-3.5 text-[#5c5b56]" />
-                  Schedule
-                </label>
-                <input
-                  id="sched-dt"
-                  type="datetime-local"
-                  value={scheduledLocal}
-                  onChange={(e) => setScheduledLocal(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-2.5 py-1.5 text-xs text-[#141413] tabular-nums"
-                />
-              </div>
-              <div>
-                <label
-                  className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
-                  htmlFor="repeat-sel"
-                >
-                  <Repeat className="h-3.5 w-3.5 text-[#5c5b56]" />
-                  Repeat
-                </label>
-                <select
-                  id="repeat-sel"
-                  value={repeatInterval}
-                  onChange={(e) => setRepeatInterval(e.target.value as RepeatInterval)}
-                  className="mt-1 w-full rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
-                >
-                  <option value="NONE">Once</option>
-                  <option value="WEEKLY">Weekly</option>
-                  <option value="BIWEEKLY">Every 2 weeks</option>
-                  <option value="MONTHLY">Monthly</option>
-                </select>
-              </div>
-            </div>
-
-            {tags.length > 0 && (
-              <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                {tags.map((t) => {
-                  const active = selectedTagIds.includes(t.id);
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() =>
-                        setSelectedTagIds((prev) =>
-                          prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
-                        )
-                      }
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                        active
-                          ? 'border-[#141413] bg-[#141413] text-white'
-                          : 'border-[#e5e4de] bg-white text-[#4a4a46]'
-                      }`}
-                    >
-                      <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
-                      {t.name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Right: Live Preview */}
-          <div className="flex flex-col bg-[#f8f7f2] p-5 lg:col-span-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-semibold text-[#4a4a46]">Preview</h3>
-              {previewChannel && previewCap && (
-                <span className="text-xs font-medium text-[#141413]">
-                  {previewCap.shortName}
-                  {previewState &&
-                    ` · ${getPostForm(previewChannel.provider, previewState.format).formatLabel}`}
-                </span>
-              )}
-            </div>
-
-            {previewChannel && previewState ? (
-              <div className="mt-3 space-y-3">
-                <PlatformPreview
-                  channel={previewChannel}
-                  form={getPostForm(previewChannel.provider, previewState.format)}
-                  items={previewState.items}
-                  firstComment={previewState.firstComment}
-                  title={title}
-                  settings={previewState.settings}
-                  assetMap={assetMap}
-                />
-
-                {(showChecks || hasDraftInput) && validationByChannel.some((v) => v.issues.length > 0) && (
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                    <div className="flex items-center gap-1.5 font-semibold">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      <span>Checks</span>
                     </div>
-                    <ul className="mt-1.5 space-y-1">
-                      {validationByChannel.flatMap((v) =>
-                        v.issues.map((issue, i) => (
-                          <li key={`${v.channel.id}-${i}`} className="text-[11px]">
-                            <strong>{PROVIDER_CATALOG[v.channel.provider].shortName}:</strong> {issue.message}
-                          </li>
-                        ))
-                      )}
-                    </ul>
-                  </div>
+                  ) : (
+                    <p className="text-xs text-[#5c5b56]">No uploaded files yet.</p>
+                  )}
+                </div>
+              )}
+
+              {activeChannel && (
+                <PlatformOptions
+                  key={activeChannel.id}
+                  provider={activeChannel.provider}
+                  format={getEffectiveChannelState(activeChannel).format}
+                  settings={getEffectiveChannelState(activeChannel).settings}
+                  attachedKinds={(activeSlides[0]?.mediaIds ?? []).flatMap((id) => assetMap[id]?.kind ?? [])}
+                  assetMap={assetMap}
+                  onChange={(patch) => updateChannelSettings(activeChannel.id, patch)}
+                  onAssetUploaded={(asset) => setLocalUploadedAssets((prev) => [asset, ...prev])}
+                />
+              )}
+
+              {fields.firstComment && (
+                <div className="mt-4">
+                  <label
+                    className="flex items-center gap-1.5 text-xs font-medium text-[#4a4a46]"
+                    htmlFor="first-cmt"
+                  >
+                    <MessageSquarePlus className="h-3.5 w-3.5 text-[#5c5b56]" />
+                    First comment
+                  </label>
+                  <input
+                    id="first-cmt"
+                    type="text"
+                    value={activeFirstComment}
+                    onChange={(e) => updateActiveFirstComment(e.target.value)}
+                    placeholder="Optional hashtags or link posted right after publish"
+                    className="mt-1 w-full rounded-lg border border-[#e5e4de] bg-white px-3 py-1.5 text-xs text-[#141413]"
+                  />
+                </div>
+              )}
+
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label
+                    className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
+                    htmlFor="sched-dt"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5 text-[#5c5b56]" />
+                    Schedule
+                  </label>
+                  <input
+                    id="sched-dt"
+                    type="datetime-local"
+                    value={scheduledLocal}
+                    onChange={(e) => setScheduledLocal(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#d4d3cb] px-2.5 py-1.5 text-xs text-[#141413] tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    className="flex items-center gap-1 text-xs font-medium text-[#4a4a46]"
+                    htmlFor="repeat-sel"
+                  >
+                    <Repeat className="h-3.5 w-3.5 text-[#5c5b56]" />
+                    Repeat
+                  </label>
+                  <select
+                    id="repeat-sel"
+                    value={repeatInterval}
+                    onChange={(e) => setRepeatInterval(e.target.value as RepeatInterval)}
+                    className="mt-1 w-full rounded-lg border border-[#d4d3cb] bg-white px-2.5 py-1.5 text-xs text-[#141413]"
+                  >
+                    <option value="NONE">Once</option>
+                    <option value="WEEKLY">Weekly</option>
+                    <option value="BIWEEKLY">Every 2 weeks</option>
+                    <option value="MONTHLY">Monthly</option>
+                  </select>
+                </div>
+              </div>
+
+              {tags.length > 0 && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {tags.map((t) => {
+                    const active = selectedTagIds.includes(t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setSelectedTagIds((prev) =>
+                            prev.includes(t.id) ? prev.filter((x) => x !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                          active
+                            ? 'border-[#141413] bg-[#141413] text-white'
+                            : 'border-[#e5e4de] bg-white text-[#4a4a46]'
+                        }`}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: t.color }} />
+                        {t.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Right: Live Preview */}
+            <div className="flex flex-col bg-[#f8f7f2] p-5 lg:col-span-5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[#4a4a46]">Preview</h3>
+                {previewChannel && previewCap && (
+                  <span className="text-xs font-medium text-[#141413]">
+                    {previewCap.shortName}
+                    {previewState &&
+                      ` · ${getPostForm(previewChannel.provider, previewState.format).formatLabel}`}
+                  </span>
                 )}
               </div>
-            ) : (
-              <div className="mt-6 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">
-                Select a channel to preview.
-              </div>
-            )}
-          </div>
-        </div>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e5e4de] bg-white px-5 py-3">
-          <div className="text-xs text-red-700">{error}</div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={busyMode !== null}
-              onClick={() => submit('DRAFT')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Save Draft
-            </button>
-            <button
-              type="button"
-              disabled={busyMode !== null}
-              onClick={() => submit('IN_REVIEW')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
-            >
-              Send for Review
-            </button>
-            <button
-              type="button"
-              disabled={busyMode !== null}
-              onClick={() => submit('QUEUE')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#eef9f7] px-3 py-2 text-xs font-medium text-[#0f766e] hover:bg-teal-100"
-            >
-              <Clock className="h-3.5 w-3.5" />
-              Add to Queue
-            </button>
-            <button
-              type="button"
-              disabled={busyMode !== null}
-              onClick={() => submit('SCHEDULE')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#141413] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
-            >
-              <CalendarClock className="h-3.5 w-3.5" />
-              {busyMode === 'SCHEDULE' ? 'Scheduling...' : 'Schedule'}
-            </button>
-            <button
-              type="button"
-              disabled={busyMode !== null}
-              onClick={() => submit('PUBLISH_NOW')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {busyMode === 'PUBLISH_NOW' ? 'Publishing...' : 'Publish Now'}
-            </button>
+              {previewChannel && previewState ? (
+                <div className="mt-3 space-y-3">
+                  <PlatformPreview
+                    channel={previewChannel}
+                    form={getPostForm(previewChannel.provider, previewState.format)}
+                    items={previewState.items}
+                    firstComment={previewState.firstComment}
+                    title={title}
+                    settings={previewState.settings}
+                    assetMap={assetMap}
+                  />
+
+                  {(showChecks || hasDraftInput) && validationByChannel.some((v) => v.issues.length > 0) && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        <span>Checks</span>
+                      </div>
+                      <ul className="mt-1.5 space-y-1">
+                        {validationByChannel.flatMap((v) =>
+                          v.issues.map((issue, i) => (
+                            <li key={`${v.channel.id}-${i}`} className="text-[11px]">
+                              <strong>{PROVIDER_CATALOG[v.channel.provider].shortName}:</strong>{' '}
+                              {issue.message}
+                            </li>
+                          ))
+                        )}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-6 rounded-lg border border-dashed border-[#d4d3cb] p-6 text-center text-xs text-[#5c5b56]">
+                  Select a channel to preview.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e5e4de] bg-white px-5 py-3">
+            <div className="text-xs text-red-700">{error}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => submit('DRAFT')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Save Draft
+              </button>
+              <button
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => submit('IN_REVIEW')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#d4d3cb] bg-white px-3 py-2 text-xs font-medium text-[#141413] hover:bg-[#f8f7f2]"
+              >
+                Send for Review
+              </button>
+              <button
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => submit('QUEUE')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#0f766e] bg-[#eef9f7] px-3 py-2 text-xs font-medium text-[#0f766e] hover:bg-teal-100"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                Add to Queue
+              </button>
+              <button
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => submit('SCHEDULE')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#141413] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#2a2a28]"
+              >
+                <CalendarClock className="h-3.5 w-3.5" />
+                {busyMode === 'SCHEDULE' ? 'Scheduling...' : 'Schedule'}
+              </button>
+              <button
+                type="button"
+                disabled={busyMode !== null}
+                onClick={() => submit('PUBLISH_NOW')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0f766e] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0d5e58]"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {busyMode === 'PUBLISH_NOW' ? 'Publishing...' : 'Publish Now'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
+      {editingAsset && (
+        <StoryEditor
+          asset={storyEdits[editingAsset.id]?.source ?? editingAsset}
+          initialDoc={storyEdits[editingAsset.id]?.doc}
+          onCancel={() => setEditingStoryId(null)}
+          onSaved={handleStorySaved}
+        />
+      )}
+    </>
   );
 }

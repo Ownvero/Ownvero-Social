@@ -149,4 +149,133 @@ test.describe('Ownvero Social Publishing Studio E2E', () => {
     const draft = posts.find((p: { title: string }) => p.title === 'My film');
     expect(draft.variants[0].settings).toMatchObject({ title: 'My film', tags: ['one', 'two words'], privacyStatus: 'private' });
   });
+
+  test('a story photo can be decorated, saved as a finished picture and edited again', async ({ page }) => {
+    const shot = (name: string) =>
+      process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png` }) : Promise.resolve();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'New Post' }).click();
+    const composer = page.getByRole('dialog', { name: 'Create and schedule post' });
+    await selectOnly(page, 'Instagram');
+    await composer.getByRole('button', { name: 'Story', exact: true }).click();
+    await expect(composer.getByRole('button', { name: 'Edit story' })).toBeHidden();
+
+    // A square, plain blue photo, so every other colour in the result came from the editor.
+    const png = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 600;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#2040c0';
+      ctx.fillRect(0, 0, 600, 600);
+      return canvas.toDataURL('image/png').split(',')[1]!;
+    });
+    const image = { name: 'blue.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') };
+    await composer.locator('input[type=file]').setInputFiles(image);
+    await composer.getByRole('button', { name: 'Edit story' }).click();
+
+    const editor = page.getByRole('dialog', { name: 'Edit story' });
+    const stage = editor.getByTestId('story-stage');
+    const box = async () => (await stage.boundingBox())!;
+    const drag = async (from: [number, number], to: [number, number]) => {
+      const b = await box();
+      const at = ([x, y]: [number, number]) => [b.x + (x / 1080) * b.width, b.y + (y / 1920) * b.height] as const;
+      await page.mouse.move(...at(from));
+      await page.mouse.down();
+      await page.mouse.move(...at(to), { steps: 6 });
+      await page.mouse.up();
+    };
+
+    await editor.getByRole('button', { name: 'Add text' }).click();
+    await expect(editor.getByLabel('Your text')).toBeFocused();
+    await page.keyboard.type('NEW FILM');
+    await editor.getByRole('button', { name: 'Red', exact: true }).click();
+    await editor.getByRole('button', { name: 'Solid' }).click();
+    await drag([540, 960], [540, 500]);
+    await editor.getByRole('button', { name: 'Draw' }).click();
+    await editor.getByRole('button', { name: 'Yellow', exact: true }).click();
+    await drag([200, 1300], [880, 1300]);
+    await editor.getByRole('button', { name: 'Stickers' }).click();
+    await editor.getByRole('button', { name: 'Add 🔥' }).click();
+    await editor.getByLabel('Size').fill('2');
+    await editor.getByLabel('Sticker image').setInputFiles(image);
+    await expect(editor.getByRole('button', { name: 'Image 3' })).toBeVisible();
+    await editor.getByRole('button', { name: 'Image 3' }).press('Delete');
+    await expect(editor.getByRole('button', { name: 'Image 3' })).toBeHidden();
+    await editor.getByRole('button', { name: 'Undo' }).click();
+    await expect(editor.getByRole('button', { name: 'Image 3' })).toBeVisible();
+    await editor.getByRole('button', { name: 'Undo' }).click();
+    await expect(editor.getByRole('button', { name: 'Image 3' })).toBeHidden();
+    await editor.getByRole('button', { name: /^Text: NEW FILM/ }).click();
+    await shot('editor');
+
+    const results = await new AxeBuilder({ page }).include('[aria-label="Edit story"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+    expect(results.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious')).toEqual([]);
+
+    /** Reads the picture that would be sent to Instagram. */
+    const saved = async () => {
+      const src = (await composer.locator('img[alt$="-story.jpg"]').getAttribute('src'))!;
+      return page.evaluate(async (path) => {
+        const blob = await (await fetch(path)).blob();
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement('canvas');
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const ctx = canvas.getContext('2d')!;
+        ctx.drawImage(bitmap, 0, 0);
+        const near = (x: number, y: number, rgb: number[]) =>
+          [...ctx.getImageData(x, y, 1, 1).data.slice(0, 3)].every((v, i) => Math.abs(v - rgb[i]!) < 24);
+        return {
+          type: blob.type,
+          size: [bitmap.width, bitmap.height],
+          textBox: near(540, 455, [225, 29, 72]),
+          oldTextSpot: near(300, 960, [32, 64, 192]),
+          line: near(400, 1300, [250, 204, 21]),
+          photo: near(100, 800, [32, 64, 192]),
+          guideNotSaved: near(540, 250, [26, 52, 157]),
+        };
+      }, new URL(src).pathname);
+    };
+    await editor.getByRole('button', { name: 'Done' }).click();
+    await expect(editor).toBeHidden();
+    await expect(composer.locator('img[alt$="-story.jpg"]')).toHaveCount(1);
+    expect(await saved()).toEqual({
+      type: 'image/jpeg', size: [1080, 1920], textBox: true, oldTextSpot: true, line: true, photo: true,
+      guideNotSaved: true,
+    });
+    await shot('story-done');
+
+    // Opening it again keeps every layer editable instead of drawing over the flattened picture.
+    await composer.getByRole('button', { name: 'Edit story' }).click();
+    const text = editor.getByRole('button', { name: /^Text: NEW FILM/ });
+    await text.click();
+    await text.press('Delete');
+    await editor.getByRole('button', { name: 'Done' }).click();
+    await expect(editor).toBeHidden();
+    await expect.poll(async () => (await saved()).textBox).toBe(false);
+    expect((await saved()).line).toBe(true);
+
+    // The handle resizes, and cancelling asks first and then changes nothing.
+    await composer.getByRole('button', { name: 'Edit story' }).click();
+    const emoji = editor.getByRole('button', { name: 'Emoji 🔥' });
+    await emoji.click();
+    const before = (await emoji.boundingBox())!;
+    const handle = (await editor.getByTestId('transform-handle').boundingBox())!;
+    await page.mouse.move(handle.x + 10, handle.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 50, handle.y + 50, { steps: 5 });
+    await page.mouse.up();
+    expect((await emoji.boundingBox())!.width).toBeGreaterThan(before.width * 1.2);
+    page.once('dialog', (d) => void d.accept());
+    await editor.getByRole('button', { name: 'Cancel' }).click();
+    await expect(editor).toBeHidden();
+
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.url().endsWith('/api/v1/posts') && r.method() === 'POST'),
+      composer.getByRole('button', { name: 'Publish Now' }).click(),
+    ]);
+    expect(request.postDataJSON().variants[0]).toMatchObject({ format: 'STORY', items: [{ text: '' }] });
+    expect(request.postDataJSON().variants[0].items[0].mediaIds).toHaveLength(1);
+    await expect(page.getByRole('status').filter({ hasText: 'Published.' })).toBeVisible();
+  });
 });
