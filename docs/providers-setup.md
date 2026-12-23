@@ -34,7 +34,7 @@ Users log straight into Instagram with their Creator or Business (Professional) 
 ---
 
 ## 2. Instagram & Facebook via Meta Unified Login (Agencies / Full Graph API)
-Uses Facebook Login for Business / Meta Unified Login (compatible with `Ownvero/CONVERSATIONAL-AUTOMATION-PLATFORM`).
+Uses Facebook Login for Business / Meta Unified Login (compatible with `Ownvero/Ownvero-Chat`).
 
 1. Add Redirect URIs in your Meta App:
    - `https://social.example.com/api/v1/oauth/instagram-unified/callback`
