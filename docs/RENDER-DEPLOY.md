@@ -1,6 +1,6 @@
 # Deploying Ownvero Social on Render
 
-1. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → select **`Ownvero/SOCIAL-PUBLISHING-PLATFORM`**.
+1. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → select **`Ownvero/Ownvero-Social`**.
 2. Render reads `render.yaml`, provisions PostgreSQL 16 + the web service + background scheduler + 5 GB media disk, and prompts you for your OAuth keys (`META_APP_ID`, `META_APP_SECRET`, `META_UNIFIED_CONFIG_ID`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`).
 3. Once deployed, copy your live HTTPS URL (e.g. `https://ownvero-social.onrender.com`) and update the 3 redirect URIs:
    - **Meta (`Bang On Studio` → Unified Login):** `https://YOUR-RENDER-URL/api/v1/oauth/instagram-unified/callback`

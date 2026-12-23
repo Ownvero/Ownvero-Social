@@ -20,7 +20,7 @@ function getConfig() {
 
 /**
  * Instagram via Meta Unified Login / Facebook Login for Business:
- * Matches Ownvero/CONVERSATIONAL-AUTOMATION-PLATFORM's Meta Business setup.
+ * Matches Ownvero/Ownvero-Chat's Meta Business setup.
  */
 export const instagramUnifiedAdapter: SocialProviderAdapter = {
   id: 'instagram-unified',

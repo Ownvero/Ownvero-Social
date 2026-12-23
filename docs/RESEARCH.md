@@ -1,7 +1,7 @@
 # Clean-Room Research & Reference Analysis
 
 ## Objective
-Design and build **Ownvero Social** (`Ownvero/SOCIAL-PUBLISHING-PLATFORM`) — an original, multi-tenant hosted SaaS and self-hostable social media scheduling, publishing, media, and analytics platform delivering parity with Postiz while following Ownvero Social's architecture, design, security, and testing standards.
+Design and build **Ownvero Social** (`Ownvero/Ownvero-Social`) — an original, multi-tenant hosted SaaS and self-hostable social media scheduling, publishing, media, and analytics platform delivering parity with Postiz while following Ownvero Social's architecture, design, security, and testing standards.
 
 ## Clean-Room Boundary
 `gitroomhq/postiz-app` is licensed under AGPL-3.0. All analysis here is strictly **behavioral and product-level research** (feature inventory, user workflows, provider capability matrices, and public API ergonomics). **Zero source files, schemas, or UI assets are copied or derived from Postiz.** All code, migrations, provider adapters, worker loops, and UI components in this repository are original Ownvero implementations.
@@ -23,7 +23,7 @@ Design and build **Ownvero Social** (`Ownvero/SOCIAL-PUBLISHING-PLATFORM`) — a
 | **Meta App Review Readiness** | Hosted privacy & data deletion callbacks | First-class `/privacy`, `/data-deletion`, `/terms` pages + Operator OAuth Health Console with exact redirect URIs |
 
 ## Mandatory Engineering Foundations Applied
-- **Ownvero Social Architecture & Design Standards** (`Ownvero/Design-System`, `Ownvero/Testing-System`, `Ownvero/CONVERSATIONAL-AUTOMATION-PLATFORM`):
+- **Ownvero Social Architecture & Design Standards** (`Ownvero/Design-System`, `Ownvero/Testing-System`, `Ownvero/Ownvero-Chat`):
   - PostgreSQL 16 with numbered raw SQL migrations and `FOR UPDATE SKIP LOCKED` job claiming (plus embedded PGlite fallback for zero-dependency local dev & automated integration tests).
   - Zod runtime validation at every trust boundary (API requests, OAuth callbacks, provider responses, webhook payloads).
   - Single icon library (`lucide-react`), no sparkle/magic-wand AI clichés, self-hosted fonts (`@fontsource-variable/inter`), accessible Radix primitives, high-contrast semantic OKLCH tokens.

@@ -1,4 +1,4 @@
--- Ownvero Social Publishing Platform — Initial PostgreSQL Schema
+-- Ownvero Social — Initial PostgreSQL Schema
 -- Supports PostgreSQL 16+ and PGlite (embedded Postgres for local dev/tests)
 
 CREATE TABLE IF NOT EXISTS _migrations (
