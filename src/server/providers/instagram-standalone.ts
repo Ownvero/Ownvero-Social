@@ -1,5 +1,4 @@
-import { hostTemporaryImage } from '../media';
-import { attachedMedia, prepareImage } from './publish-media';
+import { attachedMedia, withHostedPhotos } from './publish-media';
 import { INSTAGRAM_GRAPH, PermanentPublishError, fetchJsonOrThrow, fetchTokenOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type ResolvedMediaItem, type SocialProviderAdapter } from './types';
 import type { SlideItem } from '@/shared/contracts';
 
@@ -146,8 +145,6 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
   publish: (input: PublishRequest) => publishToInstagram(input, INSTAGRAM_GRAPH),
 };
 
-const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
-
 /** Shared by both Instagram logins; only the Graph host differs. */
 export async function publishToInstagram(input: PublishRequest, base: string): Promise<PublishResult> {
   const slide = input.items[0];
@@ -163,26 +160,10 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
     );
   }
 
-  // Instagram only documents JPEG, up to 8 MB. It is given a converted copy, which exists until the post is out.
-  const temporary: Array<() => Promise<void>> = [];
-  try {
-    const media = [];
-    for (const m of attached) {
-      if (m.kind !== 'image' || (m.mimeType === 'image/jpeg' && (m.bytes ?? 0) <= IMAGE_MAX_BYTES)) {
-        media.push(m);
-        continue;
-      }
-      const { blob } = await prepareImage(m, { maxBytes: IMAGE_MAX_BYTES, jpegOnly: true });
-      const hosted = await hostTemporaryImage(new Uint8Array(await blob.arrayBuffer()));
-      temporary.push(hosted.remove);
-      media.push({ ...m, publicUrl: hosted.publicUrl, mimeType: 'image/jpeg' });
-    }
-    return await sendToInstagram(input, media, slide, base);
-  } finally {
-    for (const remove of temporary) {
-      await remove().catch((err: Error) => console.error('[instagram] converted photo was not removed:', err.message));
-    }
-  }
+  // Instagram only documents JPEG, up to 8 MB.
+  return withHostedPhotos(attached, { types: ['image/jpeg'], maxBytes: 8 * 1024 * 1024 }, (media) =>
+    sendToInstagram(input, media, slide, base)
+  );
 }
 
 async function sendToInstagram(

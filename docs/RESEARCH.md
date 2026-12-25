@@ -1,7 +1,7 @@
 # Clean-Room Research & Reference Analysis
 
 ## Objective
-Design and build **Ownvero Social** (`Ownvero/SOCIAL-PUBLISHING-PLATFORM`) — an original, multi-tenant hosted SaaS and self-hostable social media scheduling, publishing, media, and analytics platform delivering parity with Postiz while following Ownvero Social's architecture, design, security, and testing standards.
+Design and build **Ownvero Social** (`Ownvero/Ownvero-Social`) — an original, multi-tenant hosted SaaS and self-hostable social media scheduling, publishing, media, and analytics platform delivering parity with Postiz while following Ownvero Social's architecture, design, security, and testing standards.
 
 ## Clean-Room Boundary
 `gitroomhq/postiz-app` is licensed under AGPL-3.0. All analysis here is strictly **behavioral and product-level research** (feature inventory, user workflows, provider capability matrices, and public API ergonomics). **Zero source files, schemas, or UI assets are copied or derived from Postiz.** All code, migrations, provider adapters, worker loops, and UI components in this repository are original Ownvero implementations.

@@ -60,7 +60,8 @@ function playwright(args, env) {
 let failed = 1;
 try {
   const demo = serve('demo', 3105, { DEMO_MODE: 'true' });
-  const front = serve('front', 3106, { DEMO_MODE: 'false' });
+  // The front page shows a Connect link for platforms whose keys are set. Nothing is ever sent to Google.
+  const front = serve('front', 3106, { DEMO_MODE: 'false', YOUTUBE_CLIENT_ID: 'test', YOUTUBE_CLIENT_SECRET: 'test' });
   const mail = serve('mail', 3107, {
     DEMO_MODE: 'true',
     EMAIL_API_URL: `http://127.0.0.1:${MAIL_PORT}`,

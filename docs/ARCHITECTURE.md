@@ -62,6 +62,7 @@ Both official Meta Instagram login paths are first-class providers:
 
 ## 5. Security & Reliability Controls
 - **No plaintext tokens in DB or logs:** `src/server/crypto.ts` uses AES-256-GCM with random 96-bit IVs and authenticated tags; `MASTER_KEY` validated on boot.
-- **OAuth CSRF & PKCE:** Every OAuth start stores a cryptographically random `state` + `code_verifier` (S256) bound to `user_id` and `workspace_id` with a 10-minute TTL and single-use consumption.
+- **OAuth CSRF & PKCE:** Every OAuth start stores a cryptographically random `state` + `code_verifier` (S256) bound to `user_id` and `workspace_id` with a 10-minute TTL. The callback only accepts it from the same signed-in user, once.
 - **Strict Tenant Isolation:** Every query validates workspace membership before reading or mutating any channel, post, media asset, API key, or webhook.
-- **Idempotent Publishing:** Worker claims due `post_variants` via `FOR UPDATE SKIP LOCKED` with a 5-minute lease; duplicate worker ticks cannot double-publish.
+- **No Repeated Posts:** One worker at a time claims a due `post_variants` row (advisory lock, 5-minute renewed lease, `lease_owner`), and each account sends one post at a time. Every adapter calls `beforePublish` just before the request that can make a post public, which stores `publish_started_at`. If the outcome is unknown after that point (lost reply, 5xx, crash), the post becomes `FAILED` with a request to check the platform, and is never sent again automatically. Failures before that point, and clear refusals, are retried.
+- **Health:** `/api/v1/health/ready`, `/api/v1/health/worker` and the worker's own port; see `docs/SELF-HOSTING.md`.

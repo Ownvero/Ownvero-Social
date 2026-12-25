@@ -111,6 +111,11 @@ export function startWorkerLoop(options: {
       });
     }
     clearInterval(heartbeat);
+    // Gone on purpose, so the health check must not count it for another 90 seconds.
+    await options
+      .getDb()
+      .then((db) => db.query('DELETE FROM worker_heartbeats WHERE worker_id = $1', [status.workerId]))
+      .catch(() => {});
   })();
 
   return {

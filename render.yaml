@@ -12,8 +12,10 @@ services:
     plan: starter
     region: frankfurt
     buildCommand: npm ci --include=dev && npm run build
-    startCommand: npm run migrate && npm run start
-    healthCheckPath: /api/v1/health
+    # exec, so the server itself receives the stop signal and can finish a post it is sending.
+    startCommand: npm run migrate && exec node node_modules/next/dist/bin/next start -H 0.0.0.0 -p 3000
+    healthCheckPath: /api/v1/health/ready
+    maxShutdownDelaySeconds: 120
     disk:
       name: ownvero-social-media
       mountPath: /opt/render/project/src/.data/media
@@ -31,8 +33,6 @@ services:
           property: connectionString
       - key: MASTER_KEY
         generateValue: true
-      - key: SESSION_SECRET
-        generateValue: true
       - key: OPERATOR_NAME
         value: Ownvero Social
       - key: OPERATOR_EMAIL
@@ -42,7 +42,24 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
-      # Platform OAuth keys — enter once in Render Dashboard (never committed to Git)
+      # Platform OAuth keys — enter once in Render Dashboard (never committed to Git).
+      # Render only asks for these when the Blueprint is first created. On an existing service, add them by hand.
+      - key: INSTAGRAM_STANDALONE_APP_ID
+        sync: false
+      - key: INSTAGRAM_STANDALONE_APP_SECRET
+        sync: false
+      - key: THREADS_APP_ID
+        sync: false
+      - key: THREADS_APP_SECRET
+        sync: false
+      - key: X_CLIENT_ID
+        sync: false
+      - key: X_CLIENT_SECRET
+        sync: false
+      - key: LINKEDIN_CLIENT_ID
+        sync: false
+      - key: LINKEDIN_CLIENT_SECRET
+        sync: false
       - key: META_APP_ID
         sync: false
       - key: META_APP_SECRET

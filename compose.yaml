@@ -1,13 +1,38 @@
+# Ownvero Social on one server: PostgreSQL, a one-time migration step, the website and the publishing worker.
+# Set POSTGRES_PASSWORD and MASTER_KEY in .env first. See docs/SELF-HOSTING.md.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-app: &app
+  image: ownvero-social:${OWNVERO_VERSION:-local}
+  build: .
+  init: true
+  env_file:
+    - .env
+  logging: *logging
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env. Installs from before this was required use ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
+  MASTER_KEY: ${MASTER_KEY:?Set MASTER_KEY in .env to the output of "openssl rand -hex 32" and keep a copy of it}
+  # The worker service does the publishing.
+  ENABLE_IN_PROCESS_WORKER: "false"
+
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ownvero}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ownvero_dev_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-ownvero_social}
     volumes:
       - pg_data:/var/lib/postgresql/data
+    logging: *logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -15,52 +40,56 @@ services:
       retries: 10
 
   migrate:
-    build: .
-    command: ["npm", "run", "migrate"]
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
+    <<: *app
+    command: ["node", "--import", "tsx", "scripts/migrate.ts"]
+    environment: *app-env
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
 
   web:
-    build: .
+    <<: *app
     restart: unless-stopped
+    mem_limit: ${WEB_MEMORY:-512m}
     ports:
       - "127.0.0.1:${PORT:-3000}:3000"
-    env_file:
-      - .env
-    environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
-      NODE_ENV: production
+    environment: *app-env
     volumes:
       - media_data:/app/.data/media
     depends_on:
       migrate:
         condition: service_completed_successfully
+    # Publish Now sends from the website, so give it time to finish as well.
+    stop_grace_period: 2m
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health/ready"]
+      interval: 15s
+      timeout: 10s
+      retries: 4
+      start_period: 40s
 
   worker:
-    build: .
-    command: ["npm", "run", "worker"]
+    <<: *app
+    command: ["node", "--import", "tsx", "src/server/worker.ts"]
     restart: unless-stopped
-    env_file:
-      - .env
+    mem_limit: ${WORKER_MEMORY:-512m}
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-ownvero}:${POSTGRES_PASSWORD:-ownvero_dev_change_me}@postgres:5432/${POSTGRES_DB:-ownvero_social}
-      NODE_ENV: production
+      <<: *app-env
+      WORKER_HEALTH_PORT: "3001"
     volumes:
       - media_data:/app/.data/media
     depends_on:
       migrate:
         condition: service_completed_successfully
+    # A post that is being sent is finished first. One cut off anyway is reported, never sent twice.
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 40s
 
 volumes:
   pg_data:

@@ -1,4 +1,4 @@
-import { openMediaForUpload, type UploadSource } from '../media';
+import { hostTemporaryImage, openMediaForUpload, type UploadSource } from '../media';
 import {
   FACEBOOK_GRAPH,
   PermanentPublishError,
@@ -483,6 +483,37 @@ export async function publishToThreads(input: PublishRequest): Promise<PublishRe
 
 // --------------------------------------------------------------------------------------- Facebook
 
+/**
+ * For platforms that download photos from this app. Ones they do not take are replaced by a converted copy,
+ * which exists until the post is out. An animation that is too large stays as it is, so the platform can say so.
+ */
+export async function withHostedPhotos<T>(
+  media: ResolvedMediaItem[],
+  accepted: { types: readonly string[]; maxBytes: number },
+  send: (media: ResolvedMediaItem[]) => Promise<T>
+): Promise<T> {
+  const temporary: Array<() => Promise<void>> = [];
+  try {
+    const ready: ResolvedMediaItem[] = [];
+    for (const m of media) {
+      const known = accepted.types.includes(m.mimeType);
+      if (m.kind !== 'image' || (known && ((m.bytes ?? 0) <= accepted.maxBytes || m.mimeType === 'image/gif'))) {
+        ready.push(m);
+        continue;
+      }
+      const { blob } = await prepareImage(m, { maxBytes: accepted.maxBytes, jpegOnly: true });
+      const hosted = await hostTemporaryImage(new Uint8Array(await blob.arrayBuffer()));
+      temporary.push(hosted.remove);
+      ready.push({ ...m, publicUrl: hosted.publicUrl, mimeType: 'image/jpeg' });
+    }
+    return await send(ready);
+  } finally {
+    for (const remove of temporary) {
+      await remove().catch((err: Error) => console.error('[publish] converted photo was not removed:', err.message));
+    }
+  }
+}
+
 export async function publishToFacebook(input: PublishRequest): Promise<PublishResult> {
   const slide = input.items[0];
   if (!slide) throw new PermanentPublishError('Facebook post requires text.');
@@ -545,17 +576,20 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
     const { id } = await post<{ id: string }>('videos', { file_url: first.publicUrl, description: slide.text });
     return result(id, `https://www.facebook.com/${page}/videos/${id}`);
   }
-  if (media.length === 1) {
+  const photos = { types: ['image/jpeg', 'image/png', 'image/gif'], maxBytes: 10 * MB };
+  return withHostedPhotos(media, photos, async (media) => {
+    if (media.length === 1) {
+      await input.beforePublish?.();
+      const photo = await post<{ id: string; post_id?: string }>('photos', { url: media[0]!.publicUrl, caption: slide.text });
+      return result(photo.post_id ?? photo.id);
+    }
+    const attached: Array<{ media_fbid: string }> = [];
+    for (const m of media) {
+      attached.push({ media_fbid: (await post<{ id: string }>('photos', { url: m.publicUrl, published: false })).id });
+    }
     await input.beforePublish?.();
-    const photo = await post<{ id: string; post_id?: string }>('photos', { url: first.publicUrl, caption: slide.text });
-    return result(photo.post_id ?? photo.id);
-  }
-  const attached: Array<{ media_fbid: string }> = [];
-  for (const m of media) {
-    attached.push({ media_fbid: (await post<{ id: string }>('photos', { url: m.publicUrl, published: false })).id });
-  }
-  await input.beforePublish?.();
-  return result((await post<{ id: string }>('feed', { message: slide.text, attached_media: attached })).id);
+    return result((await post<{ id: string }>('feed', { message: slide.text, attached_media: attached })).id);
+  });
 }
 
 // ---------------------------------------------------------------------------------------- Bluesky

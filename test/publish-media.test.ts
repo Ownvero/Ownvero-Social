@@ -232,6 +232,15 @@ test('Facebook posts photos, a video or a Reel in the way each one needs', async
   await assert.rejects(publishToFacebook(request([['x', ['gone']]])), /no longer in your media library/);
 });
 
+test('Facebook gets a JPEG copy of a photo type it does not list', async (t) => {
+  await sharp({ create: { width: 60, height: 40, channels: 3, background: '#c33' } }).webp().toFile('.data/media/w.webp');
+  const calls = mockApi(t, [['/photos', () => ({ id: '1' })]]);
+  const w = { id: 'w', kind: 'image' as const, publicUrl: url('w.webp'), mimeType: 'image/webp', filename: 'w.webp', bytes: 100 };
+  await publishToFacebook(request([['Hi', ['w']]], { mediaById: { w } }));
+  assert.match(String(calls[0]!.json.url), /\/tmp_\w+\.jpg$/);
+  assert.deepEqual(fs.readdirSync('.data/media').filter((n) => n.startsWith('tmp_')), []);
+});
+
 test('Bluesky links, photos and videos', async (t) => {
   const text = 'é see https://a.test/x. #tag';
   const at = (v: string) => Buffer.from(text).indexOf(v);

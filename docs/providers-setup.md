@@ -1,80 +1,125 @@
-# Operator 1-Click OAuth Setup Guide
+# Setting up the platforms
 
-To give your end users the **exact Postiz Cloud experience** — where they simply click **Connect Instagram** (or TikTok, YouTube, X, LinkedIn, Threads, Facebook), log in, and never touch an API key — you configure your platform OAuth apps **once** on your Ownvero Social server.
+You create one developer app per platform, once. Your users then click **Connect** and never see a key. Replace `https://social.example.com` with your own `APP_ORIGIN`. After adding keys to `.env`, restart the website and the worker.
 
-Replace `https://social.example.com` below with your real HTTPS `APP_ORIGIN`.
+Official documentation was checked in December 2026, mostly through search results and official mirrors, because the documentation sites could not be opened directly. Items marked **confirm** had conflicting or missing statements.
 
----
+## Where each platform stands
 
-## 1. Instagram Direct Login (Recommended — No Facebook Page Required)
-Users log straight into Instagram with their Creator or Business (Professional) account.
+"Simulated" means tested against a stand-in that answers like the platform. **No platform has been verified with a real account yet**; use [TEST-ACCOUNT-CHECKLIST.md](TEST-ACCOUNT-CHECKLIST.md) for that.
 
-1. Open [Meta for Developers](https://developers.facebook.com/apps/) under your verified Meta Business Portfolio.
-2. Add the **Instagram** product → **API setup with Instagram login**.
-3. Add Redirect URI:
-   ```text
-   https://social.example.com/api/v1/oauth/instagram-standalone/callback
-   ```
-4. Under **App Settings → Basic**, set:
-   - Privacy Policy URL: `https://social.example.com/privacy`
-   - User Data Deletion URL: `https://social.example.com/data-deletion`
-   - Terms of Service URL: `https://social.example.com/terms`
-5. Set in your server `.env`:
-   ```env
-   INSTAGRAM_STANDALONE_APP_ID=your_instagram_app_id
-   INSTAGRAM_STANDALONE_APP_SECRET=your_instagram_app_secret
-   ```
-6. Request **Advanced Access** via Meta App Review for:
-   - `instagram_business_basic`
-   - `instagram_business_content_publish`
-   - `instagram_business_manage_comments` (for auto first-comments)
-   - `instagram_business_manage_insights` (for analytics)
-7. Switch the Meta App to **Live**. Every user can now click **Connect Instagram** and schedule immediately.
+| Platform | Implemented | Simulated | Who can connect today | Verified live |
+| --- | --- | --- | --- | --- |
+| Bluesky | Text, photos, video | Yes | Everyone | No |
+| Instagram, direct login | Photo, carousel, Reel, Story, first comment | Yes | Testers of your Meta app | No |
+| Instagram, Meta login | The same | Yes | Testers of your Meta app | No |
+| Facebook Pages | Text, photos, video, Reel | Yes | Testers of your Meta app | No |
+| Threads | Text, photos, carousel, video, several parts | Yes | Testers of your Meta app | No |
+| TikTok | Video to the **inbox**; the person finishes and posts it in TikTok | Yes | Test users of your TikTok app | No |
+| YouTube | Shorts and videos, thumbnail | Yes | Up to 100 test users | No |
+| LinkedIn | Personal profile: text, photos, video. No company pages | Yes | Probably anyone once **Share on LinkedIn** is added to your app, **confirm**. The app labels it testers-only | No |
+| X | Text, photos, GIF, video, threads, first reply | Yes | Anyone, if your X project is paid up. The app still labels it testers-only | No |
 
----
+## Formats and limits
 
-## 2. Instagram & Facebook via Meta Unified Login (Agencies / Full Graph API)
-Uses Facebook Login for Business / Meta Unified Login (compatible with `Ownvero/CONVERSATIONAL-AUTOMATION-PLATFORM`).
+| Platform | Photos | Video | Text and count |
+| --- | --- | --- | --- |
+| Instagram | JPEG up to 8 MB. Other types and larger photos are converted | Reel 300 MB, 15 min. Story 100 MB, 60 s | 2,200. Up to 10 files. Posts per day: 50 or 100, **confirm** |
+| Facebook | JPEG, PNG, GIF up to 10 MB. Others are converted | Reel: vertical, 3 to 90 s, 30 a day. Other video: size limit **confirm** | App limit of 10 photos |
+| Threads | JPEG or PNG up to 8 MB | MP4 or MOV, 1 GB, 5 min | 500 (emoji count for more). 20 files. 5 different links. 250 posts a day |
+| TikTok | Not supported | Sent in 10 MB parts | Text is added in TikTok |
+| YouTube | Thumbnail: JPEG or PNG, 2 MB | Up to this app's 2,000 MB (YouTube allows 256 GB) | Title 100, description 5,000. About 100 uploads a day for the whole app by default |
+| X | 5 MB each, larger ones are shrunk. 4 per post. GIF 15 MB | 512 MB, 20 min | 280. A link counts as 23, emoji and CJK characters as 2 |
+| LinkedIn | Up to 20 photos | MP4, 500 MB, 3 s to 30 min | 3,000 |
+| Bluesky | 4 photos. Shrunk to 2 MB | MP4, 300 MB | 300 |
 
-1. Add Redirect URIs in your Meta App:
-   - `https://social.example.com/api/v1/oauth/instagram-unified/callback`
-   - `https://social.example.com/api/v1/oauth/facebook/callback`
-2. Set in `.env`:
-   ```env
-   META_APP_ID=your_meta_app_id
-   META_APP_SECRET=your_meta_app_secret
-   META_UNIFIED_CONFIG_ID=optional_unified_login_config_id
-   ```
+The app checks file type, size and text length before saving. It does **not** check video length or shape. The platform refuses those, and the reason is shown on the post.
 
----
+## Instagram, direct login (no Facebook Page needed)
 
-## 3. TikTok (Login Kit v2 + Content Posting API)
-- Redirect URI: `https://social.example.com/api/v1/oauth/tiktok/callback`
-- Scopes: `user.info.basic`, `video.publish`, `video.upload`
-- Env vars: `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`
+1. In [Meta for Developers](https://developers.facebook.com/apps/), add **Instagram**, then **API setup with Instagram login**.
+2. Redirect address: `https://social.example.com/api/v1/oauth/instagram-standalone/callback`
+3. In **App settings, Basic**, set the privacy policy (`/privacy`), data deletion (`/data-deletion`) and terms (`/terms`) addresses.
+4. Permissions: `instagram_business_basic`, `instagram_business_content_publish`, `instagram_business_manage_comments`, `instagram_business_manage_insights`.
+5. Set `INSTAGRAM_STANDALONE_APP_ID` and `INSTAGRAM_STANDALONE_APP_SECRET`. These are the **Instagram** app ID and secret, not the Meta app's.
 
-## 4. YouTube (Google OAuth 2.0 + YouTube Data API v3)
-- Redirect URI: `https://social.example.com/api/v1/oauth/youtube/callback`
-- Scopes: `https://www.googleapis.com/auth/youtube.upload`, `https://www.googleapis.com/auth/youtube.readonly`
-- Env vars: `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`
+Before customers can use it: Meta business verification, App Review with Advanced Access for each permission, then Live mode. The account must be a Creator or Business account.
 
-## 5. X / Twitter (OAuth 2.0 PKCE + API v2)
-- Redirect URI: `https://social.example.com/api/v1/oauth/x/callback`
-- Scopes: `tweet.read tweet.write users.read media offline.access`
-- `media` is needed for photos and videos. Channels connected before it was added must be reconnected.
-- X charges the developer account for each API call, and more for posts that contain a link. Post statistics are not read from X for this reason.
-- Env vars: `X_CLIENT_ID`, `X_CLIENT_SECRET`
+## Instagram with Meta login, and Facebook Pages
 
-## 6. LinkedIn (OpenID Connect + Share on LinkedIn)
-- Redirect URI: `https://social.example.com/api/v1/oauth/linkedin/callback`
+- Redirect addresses: `https://social.example.com/api/v1/oauth/instagram-unified/callback` and `https://social.example.com/api/v1/oauth/facebook/callback`
+- Instagram permissions: `instagram_basic`, `instagram_content_publish`, `instagram_manage_comments`, `instagram_manage_insights`, `pages_show_list`, `pages_read_engagement`
+- Facebook permissions: `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`
+- Set `META_APP_ID`, `META_APP_SECRET`, and optionally `META_UNIFIED_CONFIG_ID`.
+
+The same review steps apply. **If someone shares several Pages or Instagram accounts, only the first one connects.** They should select just one in Meta's window. The Meta login for Instagram cannot renew itself and needs a reconnect after 60 days.
+
+Meta stops accepting Graph API v22.0 on 20 May 2027. Test a newer version with `META_GRAPH_VERSION` before then.
+
+## Threads
+
+- Redirect address: `https://social.example.com/api/v1/oauth/threads/callback`
+- Permissions: `threads_basic`, `threads_content_publish`, `threads_manage_replies` (posts with several parts), `threads_manage_insights`
+- Set `THREADS_APP_ID` and `THREADS_APP_SECRET`: the Threads app ID, not the Meta one. Meta App Review is needed for the public.
+
+## TikTok
+
+- Products: **Login Kit** and **Content Posting API**. Leave **Direct Post** off, because this app only sends to the inbox.
+- Redirect address: `https://social.example.com/api/v1/oauth/tiktok/callback`
+- Scopes: `user.info.basic`, `user.info.stats`, `video.list`, `video.upload`. Do not request `video.publish`: it is not used. If yours differ, set `TIKTOK_SCOPES`.
+- Set `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET`. The app must pass TikTok's review for the public.
+
+## YouTube
+
+- Turn on **YouTube Data API v3** in Google Cloud and create an OAuth client of type Web application.
+- Redirect address: `https://social.example.com/api/v1/oauth/youtube/callback`
+- Scopes: `youtube.upload`, `youtube.readonly`
+- Set `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET`.
+
+While the Google app is in **Testing**, only listed test users can connect, and **they must reconnect every 7 days**. For the public, publish the app and pass Google's verification. **Confirm:** older Google pages say uploads from unverified projects are locked to private; the revision history of 2 November 2026 says that no longer applies.
+
+## X
+
+- Redirect address: `https://social.example.com/api/v1/oauth/x/callback`
+- Type: web app (confidential client), read and write.
+- Scopes: `tweet.read tweet.write users.read media offline.access`. Channels connected before `media` was added must be reconnected.
+- Set `X_CLIENT_ID` and `X_CLIENT_SECRET`.
+- X bills you per call: $0.015 per post, $0.20 per post with a link when checked. Set a spending limit.
+
+## LinkedIn
+
+- Products: **Share on LinkedIn** and **Sign In with LinkedIn using OpenID Connect**.
+- Redirect address: `https://social.example.com/api/v1/oauth/linkedin/callback`
 - Scopes: `openid profile email w_member_social`
-- Env vars: `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`
+- Set `LINKEDIN_CLIENT_ID` and `LINKEDIN_CLIENT_SECRET`.
 
-## 7. Threads (Meta Threads API)
-- Redirect URI: `https://social.example.com/api/v1/oauth/threads/callback`
-- Scopes: `threads_basic,threads_content_publish,threads_manage_replies,threads_manage_insights`
-- Add all four permissions to the Threads use case in the Meta dashboard. `threads_manage_replies` is needed for posts with several parts.
-- Env vars: `THREADS_APP_ID`, `THREADS_APP_SECRET`
+Logins last 60 days, and only approved partners can renew them, so people must reconnect. LinkedIn retires each API version after about a year; this app uses `202611`.
 
-## 8. Bluesky (AT Protocol)
-- **Zero operator setup required.** End users enter their Bluesky handle and App Password directly in **Channels** and publish live immediately.
+## Bluesky
+
+Nothing to set up. People enter their handle and an **app password** (Bluesky: Settings, Privacy and security, App passwords), not their normal password. For their own server, use the API's `serviceUrl` field; it must be a public https address.
+
+## What the messages mean
+
+| Message | What to do |
+| --- | --- |
+| "may already be live… Check X before you publish it again" | The platform did not answer, or the server stopped, after the post was sent. Look at the account first. Publish again only if it is not there. |
+| "access has expired or was revoked. Reconnect it on the Channels page" | Connect the channel again. |
+| "was not connected because access was not given" | They pressed Cancel, or the account is not a tester yet. |
+| "This connection link expired, was already used, or was started by someone else" | Click Connect again in the same browser and account. |
+| "Sign in at … first" | The address in the browser differs from the one used to sign in. Use `APP_ORIGIN` everywhere. |
+| "the app must be on a public HTTPS address" | Set `APP_ORIGIN` to your https address, or use S3 storage. |
+| "is on a private network" | The webhook or Bluesky server is not on the public internet. See [SELF-HOSTING.md](SELF-HOSTING.md). |
+
+At startup the server also logs lines beginning with `[config]` for settings that will cause trouble later.
+
+## Sources
+
+- Instagram: [content publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing)
+- Meta: [Graph API versions](https://developers.facebook.com/docs/graph-api/changelog), [Reels publishing](https://developers.facebook.com/docs/video-api/guides/reels-publishing), [Page photos](https://developers.facebook.com/docs/graph-api/reference/page/photos)
+- Threads: [posts](https://developers.facebook.com/documentation/threads/posts)
+- TikTok: [media transfer](https://developers.tiktok.com/docs/en/content-posting-api-media-transfer-guide), [sharing guidelines](https://developers.tiktok.com/content-sharing-guidelines)
+- YouTube: [revision history](https://developers.google.com/youtube/v3/revision_history), [uploads](https://developers.google.com/youtube/v3/docs/videos/insert), [Google app audience](https://support.google.com/cloud/answer/15549945)
+- X: [media](https://docs.x.com/x-api/media/quickstart/best-practices), [pricing](https://docs.x.com/x-api/getting-started/pricing)
+- LinkedIn: [videos](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api?view=li-lms-2026-11), [login renewal](https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens)
+- Bluesky: [video](https://bsky.social/about/blog/09-11-2024-video)
