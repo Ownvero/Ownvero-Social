@@ -1,15 +1,17 @@
 import { openMediaForUpload, type UploadSource } from '../media';
 import {
+  FACEBOOK_GRAPH,
   PermanentPublishError,
+  ProviderHttpError,
   fetchJsonOrThrow,
   type PublishRequest,
   type PublishResult,
   type ResolvedMediaItem,
 } from './types';
-import type { SlideItem } from '@/shared/contracts';
+import { assertPublicUrl } from '../net-guard';
+import { UPLOAD_MAX_IMAGE_BYTES, type SlideItem } from '@/shared/contracts';
 
 const MB = 1024 * 1024;
-const GRAPH = 'https://graph.facebook.com/v22.0';
 const THREADS = 'https://graph.threads.net/v1.0';
 /** LinkedIn retires each version after about a year; see learn.microsoft.com/linkedin/marketing/versioning. */
 const LINKEDIN_VERSION = '202611';
@@ -19,6 +21,8 @@ export const polling = { scale: 1 };
 const wait = (seconds: number) => new Promise((r) => setTimeout(r, seconds * 1000 * polling.scale));
 
 const MAX_WAIT_SECONDS = 10 * 60;
+/** 100 megapixels: more than phone cameras produce. */
+const MAX_PIXELS = 100_000_000;
 
 /** Calls `check` until it returns a value. */
 async function waitFor<T>(what: string, everySeconds: number, check: () => Promise<T | null>): Promise<T> {
@@ -30,7 +34,7 @@ async function waitFor<T>(what: string, everySeconds: number, check: () => Promi
   throw new Error(`${what} is taking too long to process the media.`);
 }
 
-function attachedMedia(input: PublishRequest, item: SlideItem): ResolvedMediaItem[] {
+export function attachedMedia(input: PublishRequest, item: SlideItem): ResolvedMediaItem[] {
   return item.mediaIds.map((id, position) => {
     const media = input.mediaById[id];
     // Never quietly publish a post without something the user attached.
@@ -79,24 +83,35 @@ interface PreparedImage {
 }
 
 /** Shrinks a photo when it is too large for the platform, and removes its location data on request. */
-async function prepareImage(
+export async function prepareImage(
   media: ResolvedMediaItem,
-  options: { maxBytes: number; stripMetadata?: boolean }
+  options: { maxBytes: number; stripMetadata?: boolean; jpegOnly?: boolean }
 ): Promise<PreparedImage> {
   const source = await openMediaForUpload(media.publicUrl);
   try {
-    const original = await source.read(0, source.size);
+    if (source.size > UPLOAD_MAX_IMAGE_BYTES) {
+      throw new PermanentPublishError(`${media.filename} is too large. Photos can be up to ${UPLOAD_MAX_IMAGE_BYTES / MB} MB.`);
+    }
     const { default: sharp } = await import('sharp');
+    // Decoded photos are far bigger than their files, so on a small server one at a time, never cached.
     sharp.cache(false);
-    const info = await sharp(original).metadata();
+    sharp.concurrency(1);
+    const open = () => sharp(source.filePath, { limitInputPixels: MAX_PIXELS, sequentialRead: true });
+    const info = await open()
+      .metadata()
+      .catch((err: Error) => {
+        const reason = /pixel limit/i.test(err.message) ? 'has too many pixels to process' : 'could not be read as a photo';
+        throw new PermanentPublishError(`${media.filename} ${reason}. Export it again as a JPEG and try once more.`);
+      });
     // EXIF orientations 5 to 8 are stored on their side.
     const sideways = (info.orientation ?? 1) >= 5;
     const size = sideways ? { width: info.height, height: info.width } : { width: info.width, height: info.height };
-    if (original.byteLength <= options.maxBytes && !(options.stripMetadata && media.mimeType === 'image/jpeg')) {
-      return { blob: new Blob([original], { type: media.mimeType }), ...size };
+    const convert = (options.stripMetadata && media.mimeType === 'image/jpeg') || (options.jpegOnly && media.mimeType !== 'image/jpeg');
+    if (source.size <= options.maxBytes && !convert) {
+      return { blob: new Blob([await source.read(0, source.size)], { type: media.mimeType }), ...size };
     }
     for (const [edge, quality] of [[4096, 90], [2560, 85], [2048, 80], [1600, 75], [1080, 70]] as const) {
-      const { data, info: out } = await sharp(original)
+      const { data, info: out } = await open()
         .rotate()
         .resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true })
         .flatten({ background: '#ffffff' })
@@ -264,6 +279,7 @@ export async function publishToX(input: PublishRequest): Promise<PublishResult> 
     return created.data.id;
   };
 
+  await input.beforePublish?.();
   const { posted, warning } = await publishParts<string>(input.items.length, (i, ids) =>
     send(input.items[i]!.text, mediaIds[i]!, ids.at(-1))
   );
@@ -381,6 +397,7 @@ export async function publishToLinkedIn(input: PublishRequest): Promise<PublishR
     content = images.length === 1 ? { media: images[0] } : { multiImage: { images } };
   }
 
+  await input.beforePublish?.();
   const res = await fetch('https://api.linkedin.com/rest/posts', {
     method: 'POST',
     headers,
@@ -394,7 +411,7 @@ export async function publishToLinkedIn(input: PublishRequest): Promise<PublishR
       isReshareDisabledByAuthor: false,
     }),
   });
-  if (!res.ok) throw new Error(`LinkedIn publish failed (${await problem(res)})`);
+  if (!res.ok) throw new ProviderHttpError(`LinkedIn publish failed (${await problem(res)})`, res.status);
   const postUrn = res.headers.get('x-restli-id');
   return {
     externalPostId: postUrn ?? '',
@@ -449,6 +466,7 @@ export async function publishToThreads(input: PublishRequest): Promise<PublishRe
     } else {
       creationId = await container({ ...(files[0] ? describe(files[0]) : { media_type: 'TEXT' }), ...shared });
     }
+    if (!ids.length) await input.beforePublish?.();
     return (await post('threads_publish', { creation_id: creationId })).id;
   });
 
@@ -470,7 +488,7 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
   if (!slide) throw new PermanentPublishError('Facebook post requires text.');
   const page = input.externalAccountId;
   const post = <T,>(edge: string, body: Record<string, unknown>) =>
-    fetchJsonOrThrow<T>(`${GRAPH}/${page}/${edge}`, {
+    fetchJsonOrThrow<T>(`${FACEBOOK_GRAPH}/${page}/${edge}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, access_token: input.accessToken }),
@@ -484,7 +502,10 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
   const media = attachedMedia(input, slide);
   requirePublicUrls('Facebook', media);
   const first = media[0];
-  if (!first) return result((await post<{ id: string }>('feed', { message: slide.text })).id);
+  if (!first) {
+    await input.beforePublish?.();
+    return result((await post<{ id: string }>('feed', { message: slide.text })).id);
+  }
 
   if (input.format === 'REEL') {
     const { video_id: videoId, upload_url: uploadUrl } = await post<{ video_id: string; upload_url: string }>(
@@ -496,6 +517,7 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
       headers: { Authorization: `OAuth ${input.accessToken}`, file_url: first.publicUrl },
     });
     if (!sent.ok) throw new Error(`Facebook could not fetch the video (${await problem(sent)})`);
+    await input.beforePublish?.();
     await post('video_reels', {
       video_id: videoId,
       upload_phase: 'finish',
@@ -508,7 +530,7 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
     for (let i = 0; i < 24 && status !== 'ready'; i++) {
       await wait(5);
       const state = await fetchJsonOrThrow<{ status?: { video_status?: string } }>(
-        `${GRAPH}/${videoId}?fields=status&access_token=${encodeURIComponent(input.accessToken)}`
+        `${FACEBOOK_GRAPH}/${videoId}?fields=status&access_token=${encodeURIComponent(input.accessToken)}`
       ).catch(() => null);
       status = state?.status?.video_status;
       if (status === 'error' || status === 'upload_failed' || status === 'expired') {
@@ -519,10 +541,12 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
   }
 
   if (first.kind === 'video') {
+    await input.beforePublish?.();
     const { id } = await post<{ id: string }>('videos', { file_url: first.publicUrl, description: slide.text });
     return result(id, `https://www.facebook.com/${page}/videos/${id}`);
   }
   if (media.length === 1) {
+    await input.beforePublish?.();
     const photo = await post<{ id: string; post_id?: string }>('photos', { url: first.publicUrl, caption: slide.text });
     return result(photo.post_id ?? photo.id);
   }
@@ -530,6 +554,7 @@ export async function publishToFacebook(input: PublishRequest): Promise<PublishR
   for (const m of media) {
     attached.push({ media_fbid: (await post<{ id: string }>('photos', { url: m.publicUrl, published: false })).id });
   }
+  await input.beforePublish?.();
   return result((await post<{ id: string }>('feed', { message: slide.text, attached_media: attached })).id);
 }
 
@@ -559,10 +584,19 @@ interface BlueskySession {
   didDoc?: { service?: Array<{ id?: string; serviceEndpoint?: string }> };
 }
 
+export const BLUESKY_SERVER = 'https://bsky.social';
+
+/** People can name their own Bluesky server, so it is checked before this app calls it. */
+export async function assertBlueskyServer(url: string): Promise<void> {
+  if (url !== BLUESKY_SERVER) await assertPublicUrl(url, { httpsOnly: true });
+}
+
 export async function publishToBluesky(input: PublishRequest): Promise<PublishResult> {
-  const service = (input.metadata.serviceUrl as string) || 'https://bsky.social';
+  const service = (input.metadata.serviceUrl as string) || BLUESKY_SERVER;
+  await assertBlueskyServer(service);
   const session = await fetchJsonOrThrow<BlueskySession>(`${service}/xrpc/com.atproto.server.createSession`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier: input.username, password: input.accessToken }),
   });
@@ -580,7 +614,7 @@ export async function publishToBluesky(input: PublishRequest): Promise<PublishRe
       });
       const { token } = await fetchJsonOrThrow<{ token: string }>(
         `${service}/xrpc/com.atproto.server.getServiceAuth?${params}`,
-        { headers: auth }
+        { headers: auth, redirect: 'error' }
       );
       type Job = { jobId?: string; state?: string; blob?: unknown; error?: string; message?: string };
       const name = `${media.id}.mp4`;
@@ -632,6 +666,7 @@ export async function publishToBluesky(input: PublishRequest): Promise<PublishRe
       const { blob, width, height } = await prepareImage(m, { maxBytes: 2_000_000, stripMetadata: true });
       const uploaded = await fetchJsonOrThrow<{ blob: unknown }>(`${service}/xrpc/com.atproto.repo.uploadBlob`, {
         method: 'POST',
+        redirect: 'error',
         headers: { ...auth, 'Content-Type': blob.type },
         body: blob,
       });
@@ -644,11 +679,13 @@ export async function publishToBluesky(input: PublishRequest): Promise<PublishRe
     embeds.push(images.length ? { $type: 'app.bsky.embed.images', images } : undefined);
   }
 
+  await input.beforePublish?.();
   const { posted, warning } = await publishParts<{ uri: string; cid: string }>(input.items.length, (i, refs) => {
     const text = input.items[i]!.text;
     const facets = blueskyFacets(text);
     return fetchJsonOrThrow<{ uri: string; cid: string }>(`${service}/xrpc/com.atproto.repo.createRecord`, {
       method: 'POST',
+      redirect: 'error',
       headers: { ...auth, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         repo: session.did,

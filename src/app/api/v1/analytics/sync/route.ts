@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { getDb } from '@/server/db';
 import { getAccessToken } from '@/server/channel-token';
 import { syncPostStats } from '@/server/post-stats';
+import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH } from '@/server/providers/types';
 import { handleRouteError, ok, requireAuth } from '@/server/http';
 import { ANALYTICS_METRICS } from '@/server/domain/analytics';
 import type { ProviderId } from '@/shared/contracts';
@@ -101,9 +102,9 @@ export async function POST(req: NextRequest) {
             reach = impressions;
           }
         } else if (ch.provider === 'instagram-unified' || ch.provider === 'instagram-standalone') {
-          const host = ch.provider === 'instagram-standalone' ? 'graph.instagram.com' : 'graph.facebook.com';
+          const graph = ch.provider === 'instagram-standalone' ? INSTAGRAM_GRAPH : FACEBOOK_GRAPH;
           const res = await fetch(
-            `https://${host}/v22.0/${encodeURIComponent(ch.external_account_id)}?fields=followers_count,media_count&access_token=${encodeURIComponent(accessToken)}`
+            `${graph}/${encodeURIComponent(ch.external_account_id)}?fields=followers_count,media_count&access_token=${encodeURIComponent(accessToken)}`
           );
           if (!res.ok) throw new Error(`the platform refused to share its numbers (${res.status})`);
           {

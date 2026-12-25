@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES } from '@/shared/contracts';
+import { UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES, UPLOAD_MAX_IMAGE_BYTES } from '@/shared/contracts';
 import { getAppOrigin } from './db';
 import { randomId } from './crypto';
 import { PermanentPublishError } from './providers/types';
@@ -93,6 +93,8 @@ function getS3(): { client: S3Client; bucket: string } | null {
   };
 }
 
+export const isObjectStorageConfigured = () => getS3() !== null;
+
 function partPath(workspaceId: string, uploadId: string): string {
   if (!/^med_[a-f0-9]{20}$/.test(uploadId) || !/^[a-zA-Z0-9_-]+$/.test(workspaceId)) {
     throw new MediaInputError('Invalid upload id.');
@@ -104,14 +106,17 @@ function partPath(workspaceId: string, uploadId: string): string {
 function removeStaleParts(): void {
   const dir = getLocalMediaDir();
   for (const name of fs.readdirSync(dir)) {
-    if (!name.endsWith('.part')) continue;
+    if (!name.endsWith('.part') && !name.startsWith('tmp_')) continue;
     const full = path.join(dir, name);
     const stat = fs.statSync(full, { throwIfNoEntry: false });
     if (stat && Date.now() - stat.mtimeMs > STALE_PART_MS) fs.rmSync(full, { force: true });
   }
 }
 
-/** Moves a finished file on disk into permanent storage without reading it into memory. */
+/**
+ * Puts a finished file into permanent storage without reading it into memory. The part file stays until
+ * discardUpload, so when the reply to the last chunk is lost, sending that chunk again just repeats this.
+ */
 async function finalizeFile(
   sourcePath: string,
   input: { id: string; workspaceId: string; filename: string; mimeType: string; bytes: number }
@@ -137,13 +142,18 @@ async function finalizeFile(
         ContentType: input.mimeType,
       })
     );
-    fs.rmSync(sourcePath, { force: true });
     const publicBase = (process.env.S3_PUBLIC_BASE_URL || `https://${s3.bucket}.s3.amazonaws.com`).replace(/\/+$/, '');
     return { ...base, storageDriver: 's3', storageKey, publicUrl: `${publicBase}/${storageKey}` };
   }
 
   const storageKey = `${input.id}${meta.ext}`;
-  fs.renameSync(sourcePath, path.join(getLocalMediaDir(), storageKey));
+  const target = path.join(getLocalMediaDir(), storageKey);
+  try {
+    fs.linkSync(sourcePath, target);
+  } catch (err) {
+    // EEXIST: a repeat of the last chunk. Otherwise the disk has no hard links, so move the file.
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') fs.renameSync(sourcePath, target);
+  }
   return {
     ...base,
     storageDriver: 'local',
@@ -182,6 +192,9 @@ export async function appendUploadChunk(input: {
     throw new MediaInputError('Invalid upload chunk.');
   }
   const mimeType = resolveUploadMimeType(input.filename, input.mimeType);
+  if (ALLOWED_MIME_TYPES[mimeType]!.kind === 'image' && totalBytes > UPLOAD_MAX_IMAGE_BYTES) {
+    throw new MediaInputError(`Photos can be up to ${UPLOAD_MAX_IMAGE_BYTES / (1024 * 1024)} MB.`, 413);
+  }
 
   if (!input.uploadId) {
     if (offset !== 0) throw new MediaInputError('Upload id is required after the first chunk.');
@@ -198,8 +211,10 @@ export async function appendUploadChunk(input: {
 
   const handle = await fs.promises.open(target, 'r+');
   try {
-    await handle.write(chunk, 0, chunk.byteLength, offset);
-    await handle.truncate(offset + chunk.byteLength);
+    // Never shortened: a delayed copy of an earlier chunk may arrive after later ones.
+    for (let done = 0; done < chunk.byteLength; ) {
+      done += (await handle.write(chunk, done, chunk.byteLength - done, offset + done)).bytesWritten;
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOSPC') throw err;
     fs.rmSync(target, { force: true });
@@ -208,8 +223,9 @@ export async function appendUploadChunk(input: {
     await handle.close();
   }
 
-  const receivedBytes = offset + chunk.byteLength;
-  if (receivedBytes < totalBytes) return { uploadId, receivedBytes, stored: null };
+  const receivedBytes = fs.statSync(target, { throwIfNoEntry: false })?.size ?? 0;
+  if (offset + chunk.byteLength < totalBytes) return { uploadId, receivedBytes, stored: null };
+  if (receivedBytes !== totalBytes) throw new MediaInputError('This upload was interrupted. Please upload the file again.', 409);
 
   const stored = await finalizeFile(target, {
     id: uploadId,
@@ -219,6 +235,35 @@ export async function appendUploadChunk(input: {
     bytes: totalBytes,
   });
   return { uploadId, receivedBytes, stored };
+}
+
+/** How much of an unfinished upload has arrived, or null when there is none. */
+export function getUploadedBytes(workspaceId: string, uploadId: string): number | null {
+  return fs.statSync(partPath(workspaceId, uploadId), { throwIfNoEntry: false })?.size ?? null;
+}
+
+/** Called once the file is recorded in the library. */
+export function discardUpload(workspaceId: string, uploadId: string): void {
+  fs.rmSync(partPath(workspaceId, uploadId), { force: true });
+}
+
+/** A converted photo at a public address, for platforms that download it themselves. */
+export async function hostTemporaryImage(jpeg: Uint8Array): Promise<{ publicUrl: string; remove: () => Promise<void> }> {
+  const id = randomId('tmp');
+  const file = path.join(getLocalMediaDir(), `${id}.part`);
+  fs.writeFileSync(file, jpeg);
+  try {
+    const stored = await finalizeFile(file, {
+      id,
+      workspaceId: 'converted',
+      filename: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      bytes: jpeg.byteLength,
+    });
+    return { publicUrl: stored.publicUrl, remove: () => deleteStoredMedia(stored.storageDriver, stored.storageKey) };
+  } finally {
+    fs.rmSync(file, { force: true });
+  }
 }
 
 export async function deleteStoredMedia(driver: string, storageKey: string): Promise<void> {
@@ -233,6 +278,8 @@ export async function deleteStoredMedia(driver: string, storageKey: string): Pro
 
 export interface UploadSource {
   size: number;
+  /** For tools that read from disk themselves. Only valid until close. */
+  filePath: string;
   read(start: number, end: number): Promise<Uint8Array<ArrayBuffer>>;
   /** The whole file, streamed from disk when sent. Only valid until close. */
   blob(): Promise<Blob>;
@@ -273,6 +320,7 @@ export async function openMediaForUpload(publicUrl: string): Promise<UploadSourc
   const { size } = await handle.stat();
   return {
     size,
+    filePath,
     async read(start, end) {
       const out = new Uint8Array(end - start);
       let filled = 0;

@@ -23,6 +23,8 @@ export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 /** media_assets.bytes is a 32-bit integer, so this must stay below 2^31. */
 export const UPLOAD_MAX_BYTES = 2000 * 1024 * 1024;
+/** Photos are decoded in memory to resize them. Larger than any platform accepts, but safe on a small server. */
+export const UPLOAD_MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 
 export const POST_FORMATS = ['POST', 'REEL', 'STORY', 'SHORT', 'CAROUSEL', 'THREAD'] as const;
@@ -187,11 +189,11 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     authBadge: 'Content Posting API',
     accentColor: '#111827',
     maxChars: 2200,
-    maxMediaPerItem: 35,
+    maxMediaPerItem: 1,
     maxThreadItems: 1,
     supportsVideo: true,
-    supportsImage: true,
-    supportsCarousel: true,
+    supportsImage: false,
+    supportsCarousel: false,
     supportsThread: false,
     supportsFirstComment: false,
     supportsAnalytics: true,
@@ -199,7 +201,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     requiresFacebookPage: false,
     authKind: 'oauth2',
     requiredEnvVars: ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET'],
-    docsSetupSummary: 'TikTok for Developers -> Login Kit + Content Posting API (video.publish, video.upload).',
+    docsSetupSummary: 'TikTok for Developers -> Login Kit + Content Posting API (user.info.basic, user.info.stats, video.list, video.upload).',
   },
   youtube: {
     id: 'youtube',
@@ -215,7 +217,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsImage: false,
     supportsCarousel: false,
     supportsThread: false,
-    supportsFirstComment: true,
+    supportsFirstComment: false,
     supportsAnalytics: true,
     formats: ['SHORT', 'POST'],
     requiresFacebookPage: false,
@@ -259,7 +261,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsImage: true,
     supportsCarousel: true,
     supportsThread: false,
-    supportsFirstComment: true,
+    supportsFirstComment: false,
     supportsAnalytics: true,
     formats: ['POST', 'CAROUSEL'],
     requiresFacebookPage: false,
@@ -281,7 +283,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsImage: true,
     supportsCarousel: true,
     supportsThread: true,
-    supportsFirstComment: true,
+    supportsFirstComment: false,
     supportsAnalytics: true,
     formats: ['POST', 'THREAD', 'CAROUSEL'],
     requiresFacebookPage: false,
@@ -303,7 +305,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsImage: true,
     supportsCarousel: true,
     supportsThread: false,
-    supportsFirstComment: true,
+    supportsFirstComment: false,
     supportsAnalytics: true,
     formats: ['POST', 'REEL', 'CAROUSEL'],
     requiresFacebookPage: true,
@@ -325,7 +327,7 @@ export const PROVIDER_CATALOG: Record<ProviderId, ProviderCapabilities> = {
     supportsImage: true,
     supportsCarousel: false,
     supportsThread: true,
-    supportsFirstComment: true,
+    supportsFirstComment: false,
     supportsAnalytics: false,
     formats: ['POST', 'THREAD'],
     requiresFacebookPage: false,
@@ -343,6 +345,37 @@ export interface ValidationIssue {
 
 const fileTypeName = (mime: string) =>
   ({ 'image/jpeg': 'JPEG', 'image/png': 'PNG', 'video/mp4': 'MP4', 'video/quicktime': 'MOV' })[mime] ?? mime;
+
+const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u;
+
+/** Text length the way the platform itself counts it, so valid posts pass and too-long ones are caught before sending. */
+export function countPostLength(providerId: ProviderId, text: string): number {
+  if (providerId === 'x') {
+    // Every link counts as 23. Emoji and most non-Latin characters count double.
+    let links = 0;
+    const rest = text.normalize('NFC').replace(/https?:\/\/[^\s]+/gi, () => (links++, ''));
+    let count = links * 23;
+    for (const { segment } of graphemes.segment(rest)) {
+      if (EMOJI.test(segment)) count += 2;
+      else for (const ch of segment) count += isSingleWeight(ch.codePointAt(0)!) ? 1 : 2;
+    }
+    return count;
+  }
+  if (providerId === 'bluesky') return [...graphemes.segment(text)].length;
+  if (providerId === 'threads') {
+    let count = 0;
+    for (const { segment } of graphemes.segment(text)) {
+      count += EMOJI.test(segment) ? new TextEncoder().encode(segment).length : segment.length;
+    }
+    return count;
+  }
+  return text.length;
+}
+
+const isSingleWeight = (code: number) =>
+  code <= 4351 || (code >= 8192 && code <= 8205) || (code >= 8208 && code <= 8223) || (code >= 8242 && code <= 8247);
+
 
 export function validateVariantContent(
   providerId: ProviderId,
@@ -385,12 +418,16 @@ export function validateVariantContent(
         message: `Slide ${idx + 1} must include caption text or attached media.`,
       });
     }
-    if (form.captionLabel && item.text.length > cap.maxChars) {
+    const length = countPostLength(providerId, item.text);
+    if (form.captionLabel && length > cap.maxChars) {
       issues.push({
         field: `items[${idx}].text`,
         severity: 'error',
-        message: `Slide ${idx + 1} exceeds ${cap.shortName} limit (${item.text.length}/${cap.maxChars} chars).`,
+        message: `Slide ${idx + 1} exceeds ${cap.shortName} limit (${length}/${cap.maxChars} chars).`,
       });
+    }
+    if (providerId === 'threads' && new Set(item.text.match(/https?:\/\/[^\s]+/gi) ?? []).size > 5) {
+      issues.push({ field: `items[${idx}].text`, severity: 'error', message: 'Threads allows up to 5 different links in one post.' });
     }
     const field = `items[${idx}].mediaIds`;
     const count = item.mediaIds.length;

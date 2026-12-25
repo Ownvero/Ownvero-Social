@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { PROVIDER_IDS } from '@/shared/contracts';
 import { generateStudioContent } from '@/server/domain/ai-studio';
-import { handleRouteError, ok, requireAuth } from '@/server/http';
+import { handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
   try {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
-    const body = RepurposeSchema.parse(await req.json());
+    const body = RepurposeSchema.parse(await readJson(req));
     const result = await generateStudioContent(body);
     return ok(result);
   } catch (err) {

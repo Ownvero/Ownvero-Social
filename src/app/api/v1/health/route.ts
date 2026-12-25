@@ -1,4 +1,5 @@
 import { getDb, isDemoMode } from '@/server/db';
+import { HEARTBEAT_STALE_MS } from '@/server/health';
 import { ok, fail } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
@@ -15,7 +16,7 @@ export async function GET() {
     );
     const worker = hb.rows[0] ?? null;
     const workerFresh = worker
-      ? Date.now() - new Date(worker.last_seen_at).getTime() < 5 * 60_000
+      ? Date.now() - new Date(worker.last_seen_at).getTime() < HEARTBEAT_STALE_MS
       : false;
 
     return ok({
@@ -28,6 +29,7 @@ export async function GET() {
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
-    return fail(err instanceof Error ? err.message : 'Health check failed', 503);
+    console.error('[health]', err instanceof Error ? err.message : err);
+    return fail('The database cannot be reached.', 503);
   }
 }

@@ -1,62 +1,58 @@
 import 'dotenv/config';
+import http from 'node:http';
 import os from 'node:os';
-import { createDbClient, runMigrations } from './db';
-import { renewExpiringLogins } from './channel-token';
-import { refreshStalePostStats } from './post-stats';
-import { processDueVariants } from './scheduler';
-
-const WORKER_ID = `worker-${os.hostname()}-${process.pid}`;
-const POLL_MS = Number(process.env.WORKER_POLL_MS || 5000);
+import { createDbClient, runMigrations, type DbClient } from './db';
+import { describeWorker } from './health';
+import { pollInterval, startWorkerLoop, workerConcurrency } from './worker-loop';
 
 async function main() {
-  const db = await createDbClient();
-  await runMigrations(db);
-  console.log(`[ownvero-worker] started (${WORKER_ID}), polling every ${POLL_MS}ms`);
-
-  let totalProcessed = 0;
-  let running = true;
-
-  const stop = () => {
-    running = false;
-  };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
-
-  while (running) {
-    let lastError: string | null = null;
-    try {
-      const stats = await processDueVariants(db, { batchSize: 15 });
-      totalProcessed += stats.claimed;
-      await renewExpiringLogins(db);
-      void refreshStalePostStats(db);
-      if (stats.claimed > 0) {
-        console.log(
-          `[ownvero-worker] processed=${stats.claimed} published=${stats.published} retried=${stats.retried} failed=${stats.failed}`
-        );
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
-      console.error('[ownvero-worker] tick error:', lastError);
-    }
-
-    await db
-      .query(
-        `INSERT INTO worker_heartbeats (worker_id, last_seen_at, processed_count, last_error)
-         VALUES ($1, NOW(), $2, $3)
-         ON CONFLICT (worker_id) DO UPDATE
-         SET last_seen_at = NOW(), processed_count = $2, last_error = $3`,
-        [WORKER_ID, totalProcessed, lastError]
-      )
-      .catch(() => {});
-
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  if (!/^postgres(ql)?:\/\//.test(process.env.DATABASE_URL?.trim() ?? '')) {
+    // The embedded database allows one process. A second one opening the same files corrupts them.
+    throw new Error(
+      'A separate worker needs a PostgreSQL DATABASE_URL. With the embedded database, set ENABLE_IN_PROCESS_WORKER=true on the web server instead.'
+    );
   }
 
-  await db.close();
-  console.log('[ownvero-worker] stopped cleanly');
+  const db = await createDbClient();
+  let migrated: Promise<unknown> | null = null;
+  const getDb = async (): Promise<DbClient> => {
+    migrated ??= runMigrations(db).catch((err) => {
+      migrated = null;
+      throw err;
+    });
+    await migrated;
+    return db;
+  };
+
+  const pollMs = pollInterval(5000);
+  const concurrency = workerConcurrency();
+  const worker = startWorkerLoop({ workerId: `worker-${os.hostname()}-${process.pid}`, getDb, pollMs, concurrency });
+  console.log(`[ownvero-worker] started (${worker.status.workerId}), polling every ${pollMs}ms, ${concurrency} channels at once`);
+
+  const healthPort = Number(process.env.WORKER_HEALTH_PORT || 0);
+  const server = healthPort
+    ? http
+        .createServer((_req, res) => {
+          const report = describeWorker(worker.status);
+          res.writeHead(report.healthy ? 200 : 503, { 'Content-Type': 'application/json' }).end(JSON.stringify(report));
+        })
+        .listen(healthPort)
+    : null;
+
+  const stop = () => {
+    console.log('[ownvero-worker] stopping after the current posts');
+    void worker.stop().then(async () => {
+      server?.close();
+      await db.close();
+      console.log('[ownvero-worker] stopped cleanly');
+      process.exit(0);
+    });
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
 }
 
 main().catch((err) => {
-  console.error('[ownvero-worker] fatal:', err);
+  console.error('[ownvero-worker] fatal:', err instanceof Error ? err.message : err);
   process.exit(1);
 });

@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import {
+  FACEBOOK_GRAPH,
+  FACEBOOK_LOGIN,
   PermanentPublishError,
+  ProviderHttpError,
   fetchJsonOrThrow,
+  fetchTokenOrThrow,
   type AuthenticatedAccount,
   type OAuthCallbackParams,
   type OAuthStartParams,
@@ -12,6 +16,8 @@ import {
 } from './types';
 import { openMediaForUpload, type UploadSource } from '../media';
 import {
+  BLUESKY_SERVER,
+  assertBlueskyServer,
   publishToBluesky,
   publishToFacebook,
   publishToLinkedIn,
@@ -50,6 +56,7 @@ async function uploadToYouTubeSession(
   location: string,
   source: UploadSource,
   mimeType: string,
+  beforeLastChunk: () => Promise<void>,
   retryDelayMs = 1000
 ): Promise<string> {
   let offset = 0;
@@ -59,6 +66,8 @@ async function uploadToYouTubeSession(
   for (;;) {
     let res: Response | null = null;
     let failure = '';
+    // The video exists on YouTube once the last bytes arrive.
+    if (!resuming && offset + YOUTUBE_CHUNK_BYTES >= source.size) await beforeLastChunk();
     try {
       if (resuming) {
         res = await fetch(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${source.size}` } });
@@ -94,7 +103,7 @@ async function uploadToYouTubeSession(
     } else if (res) {
       failure = `${res.status}: ${await describeYouTubeError(res)}`;
       if (res.status < 500 && res.status !== 429 && res.status !== 408) {
-        throw new Error(`YouTube upload failed (${failure})`);
+        throw new ProviderHttpError(`YouTube upload failed (${failure})`, res.status);
       }
     }
 
@@ -157,7 +166,7 @@ export const tiktokAdapter: SocialProviderAdapter = {
   },
   async exchangeCode({ origin, code, codeVerifier }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET');
-    const tok = await fetchJsonOrThrow<{
+    const tok = await fetchTokenOrThrow<{
       access_token: string;
       refresh_token?: string;
       expires_in?: number;
@@ -206,7 +215,7 @@ export const tiktokAdapter: SocialProviderAdapter = {
   },
   async refreshToken(refreshToken: string) {
     const { id, secret } = envPair('TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET');
-    const tok = await fetchJsonOrThrow<{
+    const tok = await fetchTokenOrThrow<{
       access_token: string;
       refresh_token?: string;
       expires_in?: number;
@@ -228,99 +237,69 @@ export const tiktokAdapter: SocialProviderAdapter = {
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
     const slide = input.items[0];
-    if (!slide) throw new Error('TikTok post requires content.');
+    if (!slide) throw new PermanentPublishError('TikTok post requires content.');
     const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
     const video = media.find((m) => m.kind === 'video');
-    if (!video) throw new Error('TikTok upload requires an attached video asset (.mp4/.mov/.webm).');
+    if (!video) throw new PermanentPublishError('TikTok needs a video. Attach an MP4, MOV or WebM file and post again.');
 
-    // Check if the video is a local file (supports TikTok Sandbox FILE_UPLOAD to Creator Inbox!)
-    if (/\/api\/v1\/media\/file\/[^/?#]+$/.test(video.publicUrl)) {
-      const source = await openMediaForUpload(video.publicUrl);
-      try {
-        const totalSize = source.size;
-        // TikTok folds the remainder into the last chunk, so chunks stay under 20 MB.
-        const chunkSize = totalSize < 20 * 1024 * 1024 ? totalSize : 10 * 1024 * 1024;
-        const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
+    // Always the inbox, wherever the file is stored: the app tells people they finish and post it in TikTok.
+    const source = await openMediaForUpload(video.publicUrl);
+    try {
+      const totalSize = source.size;
+      // TikTok folds the remainder into the last chunk, so chunks stay under 20 MB.
+      const chunkSize = totalSize < 20 * 1024 * 1024 ? totalSize : 10 * 1024 * 1024;
+      const totalChunkCount = Math.max(1, Math.floor(totalSize / chunkSize));
 
-        const initRes = await fetchJsonOrThrow<{
-          data?: { publish_id?: string; upload_url?: string };
-        }>('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${input.accessToken}`,
-            'Content-Type': 'application/json; charset=UTF-8',
-          },
-          body: JSON.stringify({
-            source_info: {
-              source: 'FILE_UPLOAD',
-              video_size: totalSize,
-              chunk_size: chunkSize,
-              total_chunk_count: totalChunkCount,
-            },
-          }),
-        });
-
-        const uploadUrl = initRes.data?.upload_url;
-        const publishId = initRes.data?.publish_id;
-        if (!uploadUrl || !publishId) {
-          throw new Error('TikTok inbox upload init did not return upload_url.');
-        }
-
-        for (let i = 0; i < totalChunkCount; i++) {
-          const start = i * chunkSize;
-          const end = i === totalChunkCount - 1 ? totalSize : start + chunkSize;
-          const chunk = await source.read(start, end);
-          const putRes = await fetch(uploadUrl, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': video.mimeType || 'video/mp4',
-              'Content-Length': String(chunk.byteLength),
-              'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`,
-            },
-            body: chunk,
-          });
-          if (![200, 201, 206].includes(putRes.status)) {
-            throw new Error(`TikTok chunk ${i + 1}/${totalChunkCount} upload failed (${putRes.status}).`);
-          }
-        }
-
-        return {
-          externalPostId: publishId,
-          externalUrl: `https://www.tiktok.com/@${input.username}`,
-        };
-      } finally {
-        await source.close();
-      }
-    }
-
-    const res = await fetchJsonOrThrow<{ data?: { publish_id?: string } }>(
-      'https://open.tiktokapis.com/v2/post/publish/video/init/',
-      {
+      const initRes = await fetchJsonOrThrow<{
+        data?: { publish_id?: string; upload_url?: string };
+      }>('https://open.tiktokapis.com/v2/post/publish/inbox/video/init/', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${input.accessToken}`,
           'Content-Type': 'application/json; charset=UTF-8',
         },
         body: JSON.stringify({
-          post_info: {
-            title: slide.text.slice(0, 2200),
-            privacy_level: 'PUBLIC_TO_EVERYONE',
-            disable_duet: false,
-            disable_comment: false,
-            disable_stitch: false,
-          },
           source_info: {
-            source: 'PULL_FROM_URL',
-            video_url: video.publicUrl,
+            source: 'FILE_UPLOAD',
+            video_size: totalSize,
+            chunk_size: chunkSize,
+            total_chunk_count: totalChunkCount,
           },
         }),
+      });
+
+      const uploadUrl = initRes.data?.upload_url;
+      const publishId = initRes.data?.publish_id;
+      if (!uploadUrl || !publishId) {
+        throw new Error('TikTok inbox upload init did not return upload_url.');
       }
-    );
-    const publishId = res.data?.publish_id || `tt_${Date.now()}`;
-    return {
-      externalPostId: publishId,
-      externalUrl: `https://www.tiktok.com/@${input.username}`,
-    };
+
+      for (let i = 0; i < totalChunkCount; i++) {
+        const start = i * chunkSize;
+        const end = i === totalChunkCount - 1 ? totalSize : start + chunkSize;
+        const chunk = await source.read(start, end);
+        if (i === totalChunkCount - 1) await input.beforePublish?.();
+        const putRes = await fetch(uploadUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': video.mimeType || 'video/mp4',
+            'Content-Length': String(chunk.byteLength),
+            'Content-Range': `bytes ${start}-${end - 1}/${totalSize}`,
+          },
+          body: chunk,
+        });
+        if (![200, 201, 206].includes(putRes.status)) {
+          throw new ProviderHttpError(`TikTok chunk ${i + 1}/${totalChunkCount} upload failed (${putRes.status}).`, putRes.status);
+        }
+      }
+
+      return {
+        externalPostId: publishId,
+        externalUrl: `https://www.tiktok.com/@${input.username}`,
+      };
+    } finally {
+      await source.close();
+    }
   },
 };
 
@@ -346,7 +325,7 @@ export const youtubeAdapter: SocialProviderAdapter = {
   },
   async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET');
-    const tok = await fetchJsonOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number }>(
+    const tok = await fetchTokenOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number }>(
       'https://oauth2.googleapis.com/token',
       {
         method: 'POST',
@@ -385,7 +364,7 @@ export const youtubeAdapter: SocialProviderAdapter = {
   },
   async refreshToken(refreshToken: string) {
     const { id, secret } = envPair('YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET');
-    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(
+    const tok = await fetchTokenOrThrow<{ access_token: string; expires_in?: number }>(
       'https://oauth2.googleapis.com/token',
       {
         method: 'POST',
@@ -402,7 +381,7 @@ export const youtubeAdapter: SocialProviderAdapter = {
   },
   async publish(input: PublishRequest): Promise<PublishResult> {
     const slide = input.items[0];
-    if (!slide) throw new Error('YouTube post requires title/description.');
+    if (!slide) throw new PermanentPublishError('YouTube post requires title/description.');
     const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
     const video = media.find((m) => m.kind === 'video');
     if (!video) {
@@ -459,9 +438,9 @@ export const youtubeAdapter: SocialProviderAdapter = {
         const message = `YouTube refused the upload (${initRes.status}): ${await describeYouTubeError(initRes)}`;
         // Bad metadata, missing channel, disabled API and exhausted daily quota will not fix themselves.
         if (initRes.status === 400 || initRes.status === 403) throw new PermanentPublishError(message);
-        throw new Error(message);
+        throw new ProviderHttpError(message, initRes.status);
       }
-      const videoId = await uploadToYouTubeSession(uploadLocation, source, video.mimeType);
+      const videoId = await uploadToYouTubeSession(uploadLocation, source, video.mimeType, async () => input.beforePublish?.());
       const warning =
         settings.thumbnailMediaId && input.format !== 'SHORT'
           ? await setYouTubeThumbnail(videoId, input.mediaById[settings.thumbnailMediaId], input.accessToken)
@@ -495,7 +474,7 @@ export const xAdapter: SocialProviderAdapter = {
   async exchangeCode({ origin, code, codeVerifier }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('X_CLIENT_ID', 'X_CLIENT_SECRET');
     const basic = Buffer.from(`${id}:${secret}`).toString('base64');
-    const tok = await fetchJsonOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number; scope?: string }>(
+    const tok = await fetchTokenOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number; scope?: string }>(
       'https://api.x.com/2/oauth2/token',
       {
         method: 'POST',
@@ -531,7 +510,7 @@ export const xAdapter: SocialProviderAdapter = {
   async refreshToken(refreshToken: string) {
     const { id, secret } = envPair('X_CLIENT_ID', 'X_CLIENT_SECRET');
     const basic = Buffer.from(`${id}:${secret}`).toString('base64');
-    const tok = await fetchJsonOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number }>(
+    const tok = await fetchTokenOrThrow<{ access_token: string; refresh_token?: string; expires_in?: number }>(
       'https://api.x.com/2/oauth2/token',
       {
         method: 'POST',
@@ -571,7 +550,7 @@ export const linkedinAdapter: SocialProviderAdapter = {
   },
   async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('LINKEDIN_CLIENT_ID', 'LINKEDIN_CLIENT_SECRET');
-    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(
+    const tok = await fetchTokenOrThrow<{ access_token: string; expires_in?: number }>(
       'https://www.linkedin.com/oauth/v2/accessToken',
       {
         method: 'POST',
@@ -647,7 +626,7 @@ export const threadsAdapter: SocialProviderAdapter = {
     longUrl.searchParams.set('grant_type', 'th_exchange_token');
     longUrl.searchParams.set('client_secret', secret);
     longUrl.searchParams.set('access_token', short.access_token);
-    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(longUrl.toString());
+    const tok = await fetchTokenOrThrow<{ access_token: string; expires_in?: number }>(longUrl.toString());
     const me = await fetchJsonOrThrow<{ id: string; username: string; name?: string; threads_profile_picture_url?: string }>(
       `https://graph.threads.net/v1.0/me?fields=id,username,name,threads_profile_picture_url&access_token=${encodeURIComponent(tok.access_token)}`
     );
@@ -667,7 +646,7 @@ export const threadsAdapter: SocialProviderAdapter = {
     const url = new URL('https://graph.threads.net/refresh_access_token');
     url.searchParams.set('grant_type', 'th_refresh_token');
     url.searchParams.set('access_token', currentAccessToken);
-    const tok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
+    const tok = await fetchTokenOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
     return {
       accessToken: tok.access_token,
       refreshToken: tok.access_token,
@@ -684,7 +663,7 @@ export const facebookAdapter: SocialProviderAdapter = {
   getRedirectUri: (origin) => `${origin}/api/v1/oauth/facebook/callback`,
   buildAuthUrl({ origin, state }: OAuthStartParams) {
     const { id } = envPair('META_APP_ID', 'META_APP_SECRET');
-    const url = new URL('https://www.facebook.com/v22.0/dialog/oauth');
+    const url = new URL(FACEBOOK_LOGIN);
     url.searchParams.set('client_id', id);
     url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
     url.searchParams.set('scope', 'pages_show_list,pages_read_engagement,pages_manage_posts');
@@ -693,31 +672,31 @@ export const facebookAdapter: SocialProviderAdapter = {
   },
   async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { id, secret } = envPair('META_APP_ID', 'META_APP_SECRET');
-    const tokUrl = new URL('https://graph.facebook.com/v22.0/oauth/access_token');
+    const tokUrl = new URL(`${FACEBOOK_GRAPH}/oauth/access_token`);
     tokUrl.searchParams.set('client_id', id);
     tokUrl.searchParams.set('client_secret', secret);
     tokUrl.searchParams.set('redirect_uri', this.getRedirectUri(origin));
     tokUrl.searchParams.set('code', code);
     const short = await fetchJsonOrThrow<{ access_token: string }>(tokUrl.toString());
     // Page tokens last as long as the login they came from, and the first login only lasts an hour or two.
-    const longUrl = new URL('https://graph.facebook.com/v22.0/oauth/access_token');
+    const longUrl = new URL(`${FACEBOOK_GRAPH}/oauth/access_token`);
     longUrl.searchParams.set('grant_type', 'fb_exchange_token');
     longUrl.searchParams.set('client_id', id);
     longUrl.searchParams.set('client_secret', secret);
     longUrl.searchParams.set('fb_exchange_token', short.access_token);
-    const tok = await fetchJsonOrThrow<{ access_token: string }>(longUrl.toString());
+    const tok = await fetchTokenOrThrow<{ access_token: string }>(longUrl.toString());
     const pages = await fetchJsonOrThrow<{
       data?: Array<{ id: string; name: string; access_token: string }>;
-    }>(`https://graph.facebook.com/v22.0/me/accounts?access_token=${encodeURIComponent(tok.access_token)}`);
+    }>(`${FACEBOOK_GRAPH}/me/accounts?access_token=${encodeURIComponent(tok.access_token)}`);
     const page = pages.data?.[0];
-    if (!page) throw new Error('No Facebook Page found for this account.');
+    if (!page) throw new Error('No Facebook Page was shared with this app. Click Connect again and choose a Page you manage in the Facebook window.');
     return {
       externalAccountId: page.id,
       username: page.id,
       displayName: page.name,
       profileUrl: `https://facebook.com/${page.id}`,
       accessToken: page.access_token,
-      expiresInSeconds: 60 * 86400,
+      // No expiry: Page tokens from a long-lived login keep working until access is taken away.
       scopes: ['pages_manage_posts', 'pages_read_engagement'],
     };
   },
@@ -741,18 +720,28 @@ export async function authenticateBlueskyCredentials(input: {
   appPassword: string;
   serviceUrl?: string;
 }): Promise<AuthenticatedAccount> {
-  const pds = (input.serviceUrl || 'https://bsky.social').replace(/\/+$/, '');
+  const pds = (input.serviceUrl || BLUESKY_SERVER).replace(/\/+$/, '');
+  await assertBlueskyServer(pds);
   const session = await fetchJsonOrThrow<{ did: string; handle: string; accessJwt: string }>(
     `${pds}/xrpc/com.atproto.server.createSession`,
     {
       method: 'POST',
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         identifier: input.handle.trim().replace(/^@/, ''),
         password: input.appPassword.trim(),
       }),
     }
-  );
+  ).catch((err: Error) => {
+    if (!(err instanceof ProviderHttpError)) throw new PermanentPublishError(`Could not reach ${pds}. Check the address and try again.`);
+    // The reply is not repeated, because the address may be a server this person does not run.
+    throw new PermanentPublishError(
+      err.refused && err.status !== 429
+        ? 'Bluesky did not accept this handle and app password. Create an app password in Bluesky under Settings, Privacy and security, App passwords. Your normal password does not work here.'
+        : `Bluesky could not sign you in just now (${err.status}). Try again in a few minutes.`
+    );
+  });
   return {
     externalAccountId: session.did,
     username: session.handle,

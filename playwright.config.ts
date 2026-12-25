@@ -6,5 +6,6 @@ export default defineConfig({
   use: {
     baseURL: process.env.TEST_URL || 'http://127.0.0.1:3105',
     trace: 'retain-on-failure',
+    launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined },
   },
 });

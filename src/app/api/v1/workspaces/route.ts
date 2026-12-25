@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { SESSION_COOKIE_NAME } from '@/server/auth';
 import { hashToken, randomId } from '@/server/crypto';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -39,7 +39,7 @@ export async function POST(req: NextRequest) {
     const guard = await requireAuth(req);
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = CreateWorkspaceSchema.parse(await req.json());
+    const body = CreateWorkspaceSchema.parse(await readJson(req));
 
     const id = randomId('ws');
     const slugBase = body.name
@@ -81,7 +81,7 @@ export async function PATCH(req: NextRequest) {
     const guard = await requireAuth(req);
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = PatchWorkspaceSchema.parse(await req.json());
+    const body = PatchWorkspaceSchema.parse(await readJson(req));
 
     if (body.switchToWorkspaceId) {
       const target = guard.ctx.workspaces.find((w) => w.id === body.switchToWorkspaceId);

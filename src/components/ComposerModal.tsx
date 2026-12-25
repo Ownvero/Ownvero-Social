@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   PROVIDER_CATALOG,
+  countPostLength,
   validateVariantContent,
   type PostFormat,
   type RepeatInterval,
@@ -610,7 +611,8 @@ export function ComposerModal({
               <div className="mt-3 space-y-3">
                 {activeSlides.map((slide, idx) => {
                   const limit = previewCap?.maxChars ?? 2200;
-                  const over = slide.text.length > limit;
+                  const length = previewCap ? countPostLength(previewCap.id, slide.text) : slide.text.length;
+                  const over = length > limit;
                   return (
                     <div key={slide.id} className="rounded-lg border border-[#e5e4de] bg-white p-3">
                       <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#5c5b56]">
@@ -622,7 +624,7 @@ export function ComposerModal({
                         <div className="flex items-center gap-2">
                           {fields.caption && (
                             <span className={`tabular-nums ${over ? 'font-semibold text-red-600' : ''}`}>
-                              {slide.text.length} / {limit}
+                              {length} / {limit}
                             </span>
                           )}
                           {activeSlides.length > 1 && (

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { createUserWithWorkspace } from '../src/server/auth';
 import { encryptSecret } from '../src/server/crypto';
 import { createDbClient, runMigrations } from '../src/server/db';
-import { appendUploadChunk, resolveLocalMediaFile, resolveUploadMimeType } from '../src/server/media';
+import { appendUploadChunk, getUploadedBytes, resolveLocalMediaFile, resolveUploadMimeType } from '../src/server/media';
 import { youtubeAdapter } from '../src/server/providers/social-adapters';
 import { PermanentPublishError, type PublishRequest } from '../src/server/providers/types';
 import { processDueVariants } from '../src/server/scheduler';
@@ -59,6 +59,29 @@ test('chunks assemble into the exact file, and a re-sent chunk does not corrupt 
   assert.ok(last.stored);
   const file = resolveLocalMediaFile(last.stored.storageKey)!;
   assert.ok(Buffer.from(bytes).equals(fs.readFileSync(file.filePath)));
+});
+
+test('a late copy of an earlier chunk does not cut off what came after it', async () => {
+  const bytes = pattern(12 * MB);
+  const base = { workspaceId: 'ws_a', filename: 'a.mp4', mimeType: 'video/mp4', totalBytes: bytes.byteLength };
+  const { uploadId } = await appendUploadChunk({ ...base, uploadId: null, offset: 0, chunk: bytes.subarray(0, 4 * MB) });
+  await appendUploadChunk({ ...base, uploadId, offset: 4 * MB, chunk: bytes.subarray(4 * MB, 8 * MB) });
+  const late = await appendUploadChunk({ ...base, uploadId, offset: 0, chunk: bytes.subarray(0, 4 * MB) });
+  assert.equal(late.receivedBytes, 8 * MB);
+  assert.equal(getUploadedBytes('ws_a', uploadId), 8 * MB);
+  assert.equal(getUploadedBytes('ws_b', uploadId), null);
+  const last = { ...base, uploadId, offset: 8 * MB, chunk: bytes.subarray(8 * MB) };
+  const { stored } = await appendUploadChunk(last);
+  // The reply was lost, so the browser sends the final piece again.
+  assert.deepEqual((await appendUploadChunk(last)).stored, stored);
+  assert.ok(Buffer.from(bytes).equals(fs.readFileSync(resolveLocalMediaFile(stored!.storageKey)!.filePath)));
+});
+
+test('a photo too large to decode safely is refused before it is uploaded', async () => {
+  await assert.rejects(
+    appendUploadChunk({ workspaceId: 'ws_a', uploadId: null, filename: 'a.png', mimeType: 'image/png', offset: 0, totalBytes: 60 * MB, chunk: new Uint8Array(1) }),
+    /Photos can be up to 50 MB/
+  );
 });
 
 test('file type falls back to the extension when the browser reports none', () => {

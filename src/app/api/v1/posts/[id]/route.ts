@@ -5,7 +5,7 @@ import { randomId } from '@/server/crypto';
 import { hasMinRole, recordAuditLog } from '@/server/auth';
 import { savePost } from '@/server/save-post';
 import { publishPostNow } from '@/server/scheduler';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,7 +32,7 @@ export async function PATCH(
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const { id } = await context.params;
-    const body = PatchPostSchema.parse(await req.json());
+    const body = PatchPostSchema.parse(await readJson(req));
     const db = await getDb();
 
     const postRes = await db.query<{
@@ -131,7 +131,7 @@ export async function PATCH(
           [body.comment ?? 'Changes requested', id]
         );
         await tx.query(
-          `UPDATE post_variants SET status = 'DRAFT', updated_at = NOW() WHERE post_id = $1 AND status != 'PUBLISHED'`,
+          `UPDATE post_variants SET status = 'DRAFT', updated_at = NOW() WHERE post_id = $1 AND status NOT IN ('PUBLISHED', 'PUBLISHING')`,
           [id]
         );
         await tx.query(

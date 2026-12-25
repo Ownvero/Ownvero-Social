@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ensureWorkspace, issueToken, resetPassword } from '@/server/accounts';
 import { getDb } from '@/server/db';
 import { isEmailEnabled, sendResetEmail } from '@/server/email';
-import { fail, handleRouteError, ok, signedInResponse } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, signedInResponse } from '@/server/http';
 import { clientIp, limitKey, takeAttempt, tooManyMessage } from '@/server/rate-limit';
 
 export const dynamic = 'force-dynamic';
@@ -16,7 +16,7 @@ const PasswordActionSchema = z.discriminatedUnion('action', [
 export async function POST(req: NextRequest) {
   try {
     const db = await getDb();
-    const body = PasswordActionSchema.parse(await req.json());
+    const body = PasswordActionSchema.parse(await readJson(req));
     const limit = await takeAttempt(db, 'passwordIp', clientIp(req));
     if (!limit.allowed) return fail(tooManyMessage(limit.retryMinutes), 429);
 

@@ -3,7 +3,7 @@ import { recordAuditLog } from './auth';
 import { randomId } from './crypto';
 import { getDb } from './db';
 import { computeNextQueueSlot } from './domain/queue';
-import { fail, handleRouteError, ok, requireAuth } from './http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from './http';
 import { publishPostNow, type PublishOutcome } from './scheduler';
 import {
   CreatePostSchema,
@@ -22,7 +22,7 @@ export async function savePost(req: NextRequest, existingId?: string) {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const input = CreatePostSchema.parse(await req.json());
+    const input = CreatePostSchema.parse(await readJson(req));
 
     const channelIds = [...new Set(input.variants.map((v) => v.channelId))];
     const chRes = await db.query<{

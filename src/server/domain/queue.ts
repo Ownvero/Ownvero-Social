@@ -79,10 +79,21 @@ export function computeNextRepeatDate(from: Date, interval: RepeatInterval): Dat
       return new Date(from.getTime() + 14 * 86_400_000);
     case 'MONTHLY': {
       const next = new Date(from.getTime());
+      next.setUTCDate(1);
       next.setUTCMonth(next.getUTCMonth() + 1);
+      // The 31st becomes the last day of a shorter month instead of spilling into the one after.
+      const lastDay = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate();
+      next.setUTCDate(Math.min(from.getUTCDate(), lastDay));
       return next;
     }
   }
+}
+
+/** The next occurrence that is still ahead. Ones missed while the app was offline are skipped, not sent in a burst. */
+export function nextFutureRepeat(from: Date, interval: RepeatInterval, now: Date): Date | null {
+  let next = computeNextRepeatDate(from, interval);
+  while (next && next.getTime() <= now.getTime()) next = computeNextRepeatDate(next, interval);
+  return next;
 }
 
 /**

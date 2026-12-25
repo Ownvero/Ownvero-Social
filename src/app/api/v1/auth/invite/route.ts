@@ -4,7 +4,7 @@ import { acceptInvite, findInvite } from '@/server/accounts';
 import { SESSION_COOKIE_NAME, resolveAuthFromRequest } from '@/server/auth';
 import { hashToken } from '@/server/crypto';
 import { getDb } from '@/server/db';
-import { fail, handleRouteError, ok } from '@/server/http';
+import { fail, handleRouteError, ok, readJson } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
     const ctx = await resolveAuthFromRequest(req);
     if (ctx?.authMethod !== 'session') return fail('Sign in to accept this invite.', 401);
     const db = await getDb();
-    const { token } = z.object({ token: TokenSchema }).parse(await req.json());
+    const { token } = z.object({ token: TokenSchema }).parse(await readJson(req));
     const invite = await acceptInvite(db, ctx.user.id, token);
     await db.query('UPDATE sessions SET active_workspace_id = $1 WHERE token_hash = $2', [
       invite.workspaceId,

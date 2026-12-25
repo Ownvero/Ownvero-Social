@@ -6,7 +6,7 @@ import test from 'node:test';
 import { publishToInstagram } from '../src/server/providers/instagram-standalone';
 import { youtubeAdapter } from '../src/server/providers/social-adapters';
 import type { PublishRequest } from '../src/server/providers/types';
-import { PROVIDER_CATALOG, PROVIDER_IDS, VariantSettingsSchema, validateVariantContent } from '../src/shared/contracts';
+import { PROVIDER_CATALOG, PROVIDER_IDS, VariantSettingsSchema, countPostLength, validateVariantContent } from '../src/shared/contracts';
 import { getPostForm, splitList, youtubeTagsLength } from '../src/shared/post-form';
 
 const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovp-form-'));
@@ -96,14 +96,31 @@ test('Instagram sends only the options each format supports', async (t) => {
     const { access_token: _token, ...rest } = sent;
     return rest;
   };
+  const mediaById = {
+    ...base({}).mediaById,
+    j: { id: 'j', kind: 'image' as const, publicUrl: 'https://app.test/api/v1/media/file/photo.jpg', mimeType: 'image/jpeg', filename: 'j' },
+  };
   const video_url = 'https://app.test/api/v1/media/file/vid.mp4';
-  const image_url = 'https://app.test/api/v1/media/file/thumb.png';
+  const image_url = 'https://app.test/api/v1/media/file/photo.jpg';
   assert.deepEqual(await publish({ format: 'STORY' }), { media_type: 'STORIES', video_url });
   assert.deepEqual(await publish({ format: 'REEL' }), {
     media_type: 'REELS', video_url, caption: 'Text', collaborators: ['friend'], thumb_offset: 1500,
     trial_params: { graduation_strategy: 'MANUAL' },
   });
-  assert.deepEqual(await publish({ format: 'POST', items: item(['p'], 'Text') }), {
+  assert.deepEqual(await publish({ format: 'POST', mediaById, items: item(['j'], 'Text') }), {
     image_url, caption: 'Text', collaborators: ['friend'], alt_text: 'A cat',
   });
+});
+
+test('text is counted the way each platform counts it', () => {
+  const long = `Read this: https://example.com/${'a'.repeat(300)}`;
+  assert.equal(countPostLength('x', long), 11 + 23);
+  assert.equal(countPostLength('x', '日本語'), 6);
+  assert.equal(countPostLength('x', '👩‍👩‍👧‍👦 ok'), 5);
+  assert.equal(countPostLength('bluesky', '👩‍👩‍👧‍👦'), 1);
+  assert.equal(countPostLength('threads', 'a🎉'), 5);
+  assert.deepEqual(errors('x', 'POST', item([], long)), []);
+  assert.match(errors('x', 'POST', item([], '日'.repeat(141)))[0]!, /282\/280/);
+  const links = Array.from({ length: 6 }, (_, i) => `https://a.test/${i}`).join(' ');
+  assert.match(errors('threads', 'POST', item([], links))[0]!, /up to 5 different links/);
 });
