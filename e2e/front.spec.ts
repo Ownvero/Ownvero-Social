@@ -31,7 +31,7 @@ test('only the first account, which runs the app, sees how platforms are set up'
   const signUp = async (name: string) => {
     const page = await (await browser.newContext()).newPage();
     const made = await page.request.post(`${base}/api/v1/auth/session`, {
-      data: { action: 'register', name, email: `${name}-${Date.now()}@example.test`, password: 'Password!2026' },
+      data: { action: 'register', name, email: `${name}-${Date.now()}@example.test`, password: 'Password!2026', setupCode: process.env.SETUP_CODE },
     });
     expect(made.ok()).toBe(true);
     await page.goto(`${base}/channels`);

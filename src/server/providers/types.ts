@@ -111,9 +111,24 @@ export interface SocialProviderAdapter {
   publish(input: PublishRequest): Promise<PublishResult>;
 }
 
+const MAX_REPLY_BYTES = 10 * 1024 * 1024;
+
+/** The Bluesky server can be anyone's, so a reply must not be able to fill the memory. */
+async function readReply(res: Response): Promise<string> {
+  if (!res.body) return res.text();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > MAX_REPLY_BYTES) throw new Error('The platform sent an unexpectedly large reply.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export async function fetchJsonOrThrow<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  const text = await res.text();
+  const res = await fetch(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(5 * 60_000) });
+  const text = await readReply(res);
   let parsed: unknown = null;
   try {
     parsed = text ? JSON.parse(text) : {};

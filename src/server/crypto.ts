@@ -6,14 +6,12 @@ const AUTH_TAG_BYTES = 16;
 
 let cachedDevKey: Buffer | null = null;
 
+const parseKey = (raw: string) =>
+  /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : crypto.createHash('sha256').update(raw, 'utf8').digest();
+
 function resolveMasterKey(): Buffer {
   const raw = process.env.MASTER_KEY?.trim();
-  if (raw) {
-    if (/^[0-9a-fA-F]{64}$/.test(raw)) {
-      return Buffer.from(raw, 'hex');
-    }
-    return crypto.createHash('sha256').update(raw, 'utf8').digest();
-  }
+  if (raw) return parseKey(raw);
   if (process.env.NODE_ENV === 'production' && process.env.DEMO_MODE !== 'true') {
     throw new Error('MASTER_KEY must be set in production (64-char hex via `openssl rand -hex 32`).');
   }
@@ -27,6 +25,12 @@ function resolveMasterKey(): Buffer {
   return cachedDevKey;
 }
 
+/** The current key, then the one it replaces while a change of MASTER_KEY is under way. */
+function readingKeys(): Buffer[] {
+  const previous = process.env.MASTER_KEY_PREVIOUS?.trim();
+  return previous ? [resolveMasterKey(), parseKey(previous)] : [resolveMasterKey()];
+}
+
 export function encryptSecret(plaintext: string): string {
   const key = resolveMasterKey();
   const iv = crypto.randomBytes(IV_BYTES);
@@ -36,19 +40,52 @@ export function encryptSecret(plaintext: string): string {
   return `v1:${iv.toString('base64url')}:${tag.toString('base64url')}:${encrypted.toString('base64url')}`;
 }
 
-export function decryptSecret(ciphertext: string): string {
+function decryptWith(keys: Buffer[], ciphertext: string): string {
   const parts = ciphertext.split(':');
   if (parts.length !== 4 || parts[0] !== 'v1') {
     throw new Error('Malformed encrypted payload');
   }
-  const [, ivB64, tagB64, dataB64] = parts;
-  const key = resolveMasterKey();
-  const iv = Buffer.from(ivB64!, 'base64url');
-  const tag = Buffer.from(tagB64!, 'base64url');
-  const data = Buffer.from(dataB64!, 'base64url');
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_BYTES });
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  const [iv, tag, data] = parts.slice(1).map((part) => Buffer.from(part, 'base64url'));
+  let failure: unknown;
+  for (const key of keys) {
+    try {
+      const decipher = crypto.createDecipheriv(ALGORITHM, key, iv!, { authTagLength: AUTH_TAG_BYTES });
+      decipher.setAuthTag(tag!);
+      return Buffer.concat([decipher.update(data!), decipher.final()]).toString('utf8');
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  throw failure;
+}
+
+export const decryptSecret = (ciphertext: string): string => decryptWith(readingKeys(), ciphertext);
+
+/** Saves a value again under the current key. Null when it already is. */
+export function reencryptSecret(ciphertext: string): string | null {
+  try {
+    decryptWith([resolveMasterKey()], ciphertext);
+    return null;
+  } catch {
+    return encryptSecret(decryptSecret(ciphertext));
+  }
+}
+
+const linkMac = (key: Buffer, message: string) =>
+  crypto
+    .createHmac('sha256', Buffer.from(crypto.hkdfSync('sha256', key, '', 'ownvero media link v1', 32)))
+    .update(message)
+    .digest();
+
+/** Signs media links with a key derived from MASTER_KEY, so a link says nothing about the key itself. */
+export const signLink = (message: string): string => linkMac(resolveMasterKey(), message).toString('base64url');
+
+export function verifyLink(message: string, signature: string): boolean {
+  const given = Buffer.from(signature, 'base64url');
+  return readingKeys().some((key) => {
+    const expected = linkMac(key, message);
+    return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+  });
 }
 
 export function hashToken(token: string): string {

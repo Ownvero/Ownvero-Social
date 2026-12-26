@@ -11,6 +11,7 @@ import {
   revokeSession,
 } from '@/server/auth';
 import { acceptInvite, assertInviteFor, confirmEmail, ensureWorkspace, findInvite, issueToken } from '@/server/accounts';
+import { assertSetupCode, needsSetup, signupMode } from '@/server/access';
 import { hashPassword } from '@/server/crypto';
 import { isEmailEnabled, sendAccountExistsEmail, sendVerifyEmail } from '@/server/email';
 import { fail, handleRouteError, ok, readJson, signedInResponse } from '@/server/http';
@@ -32,6 +33,7 @@ const AuthActionSchema = z.discriminatedUnion('action', [
     name: z.string().trim().min(2).max(80),
     password: z.string().min(10, 'Password must be at least 10 characters.').max(1024),
     workspaceName: z.string().max(80).optional(),
+    setupCode: z.string().max(200).optional(),
     inviteToken: z.string().max(200).optional(),
   }),
 ]);
@@ -47,6 +49,7 @@ export async function GET(req: NextRequest) {
       authenticated: Boolean(ctx),
       demoMode: isDemoMode(),
       emailEnabled: isEmailEnabled(),
+      signup: !ctx && (await needsSetup(await getDb())) ? 'setup' : signupMode(),
       ...(ctx ?? {}),
     });
   } catch (err) {
@@ -69,7 +72,12 @@ async function register(req: NextRequest, body: RegisterBody): Promise<NextRespo
   const limit = await takeAttempt(db, 'registerIp', clientIp(req));
   if (!limit.allowed) return fail(tooManyMessage(limit.retryMinutes), 429);
 
+  const setup = await needsSetup(db);
+  if (setup) assertSetupCode(body.setupCode);
   const { inviteToken } = body;
+  if (!setup && !inviteToken && signupMode() === 'invite') {
+    return fail('New accounts on this server are by invitation only. Ask the person who runs it for an invite.', 403);
+  }
   if (inviteToken) assertInviteFor(await findInvite(db, inviteToken), email);
 
   const existing = await db.query('SELECT 1 FROM users WHERE email = $1', [email]);
@@ -89,6 +97,12 @@ async function register(req: NextRequest, body: RegisterBody): Promise<NextRespo
     : (await createUserWithWorkspace(db, { ...body, email })).userId;
   await recordAuditLog(db, { actorId: userId, action: 'user.registered', targetType: 'user', targetId: userId });
 
+  if (setup) {
+    // Whoever has the code runs the server, so a mistyped address or missing email service must not lock them out.
+    await db.query('UPDATE users SET email_verified_at = NOW() WHERE id = $1', [userId]);
+    await recordAuditLog(db, { actorId: userId, action: 'server.set_up', targetType: 'user', targetId: userId });
+    return signedInResponse(db, userId, await ensureWorkspace(db, userId));
+  }
   if (isEmailEnabled()) {
     await takeAttempt(db, 'emailAddress', 'signup', email);
     const sent = await sendVerifyEmail(email, await issueToken(db, userId, 'verify'), inviteToken);

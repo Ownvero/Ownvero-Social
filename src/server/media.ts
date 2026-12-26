@@ -3,10 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { UPLOAD_CHUNK_BYTES, UPLOAD_MAX_BYTES, UPLOAD_MAX_IMAGE_BYTES } from '@/shared/contracts';
 import { getAppOrigin } from './db';
-import { randomId } from './crypto';
+import { randomId, signLink, verifyLink } from './crypto';
 import { PermanentPublishError } from './providers/types';
 
 const ALLOWED_MIME_TYPES: Record<string, { ext: string; kind: 'image' | 'video' }> = {
@@ -89,11 +90,55 @@ function getS3(): { client: S3Client; bucket: string } | null {
       region: process.env.S3_REGION || 'auto',
       endpoint: process.env.S3_ENDPOINT || undefined,
       credentials: { accessKeyId, secretAccessKey },
+      // The library's newer default wraps uploads in a checksum format that not every S3-compatible store reads.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
     }),
   };
 }
 
 export const isObjectStorageConfigured = () => getS3() !== null;
+
+/** Long enough for a platform to fetch and process a video more than once, short enough that a leaked link soon dies. */
+export const PLATFORM_LINK_SECONDS = 2 * 60 * 60;
+export const API_LINK_SECONDS = 60 * 60;
+
+export interface MediaLocation {
+  storageDriver: string;
+  storageKey: string;
+  /** Only used for files that were never stored by this app. */
+  publicUrl?: string;
+}
+
+/** The address signed-in people use. It works only with their session, so it needs no expiry. */
+export function memberMediaPath(media: MediaLocation): string {
+  if (media.storageDriver !== 'local' && media.storageDriver !== 's3') return media.publicUrl ?? '';
+  return `/api/v1/media/file/${path.basename(media.storageKey)}`;
+}
+
+export async function presignObject(storageKey: string, seconds: number): Promise<string> {
+  const s3 = getS3();
+  if (!s3) throw new PermanentPublishError('This file is in object storage, but the S3 settings are missing on the server.');
+  return getSignedUrl(s3.client, new GetObjectCommand({ Bucket: s3.bucket, Key: storageKey }), { expiresIn: seconds });
+}
+
+/** A link that works for anyone who has it, until it expires. For platforms and API clients. */
+export async function signedMediaUrl(media: MediaLocation, seconds: number): Promise<string> {
+  if (media.storageDriver === 's3') return presignObject(media.storageKey, seconds);
+  if (media.storageDriver !== 'local') return media.publicUrl ?? '';
+  const expires = Math.floor(Date.now() / 1000) + seconds;
+  const signature = signLink(`${media.storageKey}\n${expires}`);
+  return `${getAppOrigin()}${memberMediaPath(media)}?expires=${expires}&signature=${signature}`;
+}
+
+export function isValidMediaLink(fileName: string, params: URLSearchParams): boolean {
+  const expires = params.get('expires') ?? '';
+  return (
+    /^\d{1,12}$/.test(expires) &&
+    Number(expires) * 1000 > Date.now() &&
+    verifyLink(`${fileName}\n${expires}`, params.get('signature') ?? '')
+  );
+}
 
 function partPath(workspaceId: string, uploadId: string): string {
   if (!/^med_[a-f0-9]{20}$/.test(uploadId) || !/^[a-zA-Z0-9_-]+$/.test(workspaceId)) {
@@ -142,6 +187,7 @@ async function finalizeFile(
         ContentType: input.mimeType,
       })
     );
+    // Kept so an older version of the app still finds its files after a rollback. Nothing hands it out.
     const publicBase = (process.env.S3_PUBLIC_BASE_URL || `https://${s3.bucket}.s3.amazonaws.com`).replace(/\/+$/, '');
     return { ...base, storageDriver: 's3', storageKey, publicUrl: `${publicBase}/${storageKey}` };
   }
@@ -162,6 +208,15 @@ async function finalizeFile(
   };
 }
 
+/** Kept free so that a big upload cannot stop the rest of the server. */
+const DISK_RESERVE_BYTES = 256 * 1024 * 1024;
+const DISK_FULL = 'The server is out of storage space. Delete old videos in Media and try again.';
+
+function freeDiskBytes(): number {
+  const { bavail, bsize } = fs.statfsSync(getLocalMediaDir());
+  return bavail * bsize;
+}
+
 /**
  * Appends one chunk of a file. Only the chunk is ever held in memory, so upload size does not
  * affect server memory. Re-sending a chunk after a lost response is safe.
@@ -169,6 +224,8 @@ async function finalizeFile(
 export async function appendUploadChunk(input: {
   workspaceId: string;
   uploadId: string | null;
+  /** The id to start with, when it was already reserved. */
+  newUploadId?: string;
   filename: string;
   mimeType: string;
   offset: number;
@@ -199,8 +256,9 @@ export async function appendUploadChunk(input: {
   if (!input.uploadId) {
     if (offset !== 0) throw new MediaInputError('Upload id is required after the first chunk.');
     removeStaleParts();
+    if (freeDiskBytes() < totalBytes + DISK_RESERVE_BYTES) throw new MediaInputError(DISK_FULL, 413);
   }
-  const uploadId = input.uploadId ?? randomId('med');
+  const uploadId = input.uploadId ?? input.newUploadId ?? randomId('med');
   const target = partPath(input.workspaceId, uploadId);
   if (!input.uploadId) fs.writeFileSync(target, '');
 
@@ -218,7 +276,7 @@ export async function appendUploadChunk(input: {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOSPC') throw err;
     fs.rmSync(target, { force: true });
-    throw new MediaInputError('The server is out of storage space. Delete old videos in Media and try again.', 413);
+    throw new MediaInputError(DISK_FULL, 413);
   } finally {
     await handle.close();
   }
@@ -247,7 +305,7 @@ export function discardUpload(workspaceId: string, uploadId: string): void {
   fs.rmSync(partPath(workspaceId, uploadId), { force: true });
 }
 
-/** A converted photo at a public address, for platforms that download it themselves. */
+/** A converted photo behind an expiring link, for platforms that download it themselves. */
 export async function hostTemporaryImage(jpeg: Uint8Array): Promise<{ publicUrl: string; remove: () => Promise<void> }> {
   const id = randomId('tmp');
   const file = path.join(getLocalMediaDir(), `${id}.part`);
@@ -260,7 +318,7 @@ export async function hostTemporaryImage(jpeg: Uint8Array): Promise<{ publicUrl:
       mimeType: 'image/jpeg',
       bytes: jpeg.byteLength,
     });
-    return { publicUrl: stored.publicUrl, remove: () => deleteStoredMedia(stored.storageDriver, stored.storageKey) };
+    return { publicUrl: await signedMediaUrl(stored, PLATFORM_LINK_SECONDS), remove: () => deleteStoredMedia(stored.storageDriver, stored.storageKey) };
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -288,7 +346,7 @@ export interface UploadSource {
 
 /** Opens an asset for sending to a provider piece by piece. Remote files are spooled to disk first. */
 export async function openMediaForUpload(publicUrl: string): Promise<UploadSource> {
-  const localKey = publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)$/)?.[1];
+  const localKey = publicUrl.match(/\/api\/v1\/media\/file\/([^/?#]+)(?:\?|$)/)?.[1];
   let filePath: string;
   let temporary = false;
 

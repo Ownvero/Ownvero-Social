@@ -43,7 +43,8 @@ function Shot({ image, alt, className = '', eager = false }: { image: StaticImag
 const primary =
   'inline-flex items-center justify-center rounded-lg bg-[#a1ff80] px-5 py-3 text-sm font-semibold text-[#063e2c] transition-colors hover:bg-[#bcffa4] focus-visible:outline-[#a1ff80]';
 
-export function FrontPage() {
+export function FrontPage({ invitationOnly = false }: { invitationOnly?: boolean }) {
+  const start = invitationOnly ? { href: '/login', text: 'Sign in' } : { href: '/login?create', text: 'Create an account' };
   return (
     <div className="bg-white text-[#141413]">
       <header className="bg-[#063e2c] text-white">
@@ -73,9 +74,10 @@ export function FrontPage() {
               LinkedIn, Threads and Facebook are coming soon.
             </p>
             <div className="mt-8">
-              <Link href="/login?create" className={primary}>
-                Create an account
+              <Link href={start.href} className={primary}>
+                {start.text}
               </Link>
+              {invitationOnly && <p className="mt-3 text-sm text-[#d3e6dd]">New accounts are by invitation.</p>}
             </div>
             <div className="mt-14 h-64 overflow-hidden rounded-t-2xl border border-b-0 border-white/15 sm:h-[30rem]">
               <Shot
@@ -178,8 +180,8 @@ export function FrontPage() {
       <footer className="bg-[#063e2c] text-white">
         <div className="mx-auto max-w-6xl px-5 pt-16 pb-8 sm:px-8 sm:pt-20">
           <h2 className="max-w-lg text-3xl font-bold text-balance sm:text-4xl">Put next week on the calendar.</h2>
-          <Link href="/login?create" className={`mt-7 ${primary}`}>
-            Create an account
+          <Link href={start.href} className={`mt-7 ${primary}`}>
+            {start.text}
           </Link>
           <nav aria-label="Legal" className="mt-16 flex flex-wrap gap-x-6 gap-y-2 border-t border-white/15 pt-6 text-sm text-[#d3e6dd]">
             <Link href="/privacy" className="hover:text-white hover:underline">Privacy</Link>

@@ -20,6 +20,7 @@ import type {
   AutoPlugRecord,
   ComposerPrefill,
   MediaAsset,
+  StorageUsage,
   PostRecord,
   ProviderReadiness,
   SessionData,
@@ -56,6 +57,8 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   const [readiness, setReadiness] = useState<ProviderReadiness[]>([]);
   const [posts, setPosts] = useState<PostRecord[]>([]);
   const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [storage, setStorage] = useState<StorageUsage | null>(null);
+  const [practiceChannels, setPracticeChannels] = useState(false);
   const [plugs, setPlugs] = useState<AutoPlugRecord[]>([]);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -88,6 +91,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
       const d = await chRes.json();
       setChannels(d.channels ?? []);
       setReadiness(d.readiness ?? []);
+      setPracticeChannels(Boolean(d.practiceChannels));
     }
     if (pstRes.ok) {
       const d = await pstRes.json();
@@ -96,6 +100,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
     if (medRes.ok) {
       const d = await medRes.json();
       setAssets(d.assets ?? []);
+      setStorage(d.storage ?? null);
     }
     if (plgRes.ok) {
       const d = await plgRes.json();
@@ -414,7 +419,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
             <ChannelsView
               channels={channels}
               readiness={readiness}
-              demoMode={Boolean(session?.demoMode)}
+              practiceChannels={practiceChannels}
               isOperator={Boolean(session?.user?.isOperator)}
               oauthNotice={oauthNotice}
               onRefresh={loadWorkspaceData}
@@ -428,6 +433,7 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
           {tab === 'media' && (
             <MediaView
               assets={assets}
+              storage={storage}
               onRefresh={loadWorkspaceData}
               onUseAssetInComposer={(assetId) => {
                 setComposerPrefill({ mediaIds: [assetId] });

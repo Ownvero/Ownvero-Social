@@ -87,7 +87,7 @@ test('a PNG reaches Instagram as a JPEG that is removed afterwards, and a missin
   await instagramUnifiedAdapter.publish({
     ...req,
     beforePublish: async () => {
-      const key = String(calls.find((c) => c.body.image_url)!.body.image_url).split('/').pop()!;
+      const key = String(calls.find((c) => c.body.image_url)!.body.image_url).split('/').pop()!.split('?')[0]!;
       format = (await sharp(path.join('.data/media', key)).metadata()).format;
     },
   });

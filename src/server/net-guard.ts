@@ -1,5 +1,8 @@
+import dns from 'node:dns';
 import { lookup } from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
+import { BlockList, isIP, type LookupFunction } from 'node:net';
 import { PermanentPublishError } from './providers/types';
 
 /**
@@ -35,10 +38,15 @@ const privateAllowed = () => process.env.ALLOW_PRIVATE_NETWORK_URLS === 'true';
 /** Not an account problem and not temporary, so publishing does not retry it. */
 export class BlockedAddressError extends PermanentPublishError {}
 
+const privateAddress = (host: string) =>
+  new BlockedAddressError(
+    `${host} is on a private network, which this app does not call. The person who runs the app can allow it with ALLOW_PRIVATE_NETWORK_URLS=true.`
+  );
+
 /**
- * Throws unless the address is on the public internet. Callers must also refuse redirects.
- * With https a name that changes its address after this check is still caught, because the
- * private machine behind it has no certificate for that name.
+ * Throws unless the address is on the public internet. Callers must also refuse redirects, and either insist on
+ * https (a private machine has no certificate for the name, so a name that changes its address after this check
+ * is still caught) or use postToPublicUrl.
  */
 export async function assertPublicUrl(raw: string, options: { httpsOnly: boolean }): Promise<void> {
   if (privateAllowed()) return;
@@ -65,8 +73,57 @@ export async function assertPublicUrl(raw: string, options: { httpsOnly: boolean
     }
   }
   if (!addresses.length || !addresses.every(isPublicAddress)) {
-    throw new BlockedAddressError(
-      `${host} is on a private network, which this app does not call. The person who runs the app can allow it with ALLOW_PRIVATE_NETWORK_URLS=true.`
-    );
+    throw privateAddress(host);
   }
+}
+
+/** Checks the very address the connection is about to use, so a name cannot change between check and call. */
+const publicLookup: LookupFunction = (host, options, done) =>
+  dns.lookup(host, { ...options, all: true }, (err, found) => {
+    if (err) return done(err, '');
+    if (!found.length || (!privateAllowed() && !found.every((a) => isPublicAddress(a.address)))) return done(privateAddress(host), '');
+    if (options.all) return done(null, found);
+    done(null, found[0]!.address, found[0]!.family);
+  });
+
+/**
+ * Calls an address someone typed in. The whole exchange has one time limit and only the start of the reply is
+ * read: a receiver that never stops answering would otherwise hold the worker and fill its memory.
+ */
+export async function postToPublicUrl(
+  raw: string,
+  input: { headers: Record<string, string>; body: string; timeoutMs: number; maxReplyBytes: number }
+): Promise<{ status: number; text: string }> {
+  await assertPublicUrl(raw, { httpsOnly: false });
+  const url = new URL(raw);
+  const { request } = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = request(
+      url,
+      {
+        method: 'POST',
+        agent: false,
+        lookup: publicLookup,
+        headers: { ...input.headers, 'Content-Length': Buffer.byteLength(input.body) },
+        signal: AbortSignal.timeout(input.timeoutMs),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        const finish = () => {
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).subarray(0, input.maxReplyBytes).toString('utf8') });
+          req.destroy();
+        };
+        res.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          size += chunk.byteLength;
+          if (size >= input.maxReplyBytes) finish();
+        });
+        res.on('end', finish);
+        res.on('error', reject);
+      }
+    );
+    req.on('error', (err) => reject(err.name === 'AbortError' || err.name === 'TimeoutError' ? new Error('The receiver did not answer in time.') : err));
+    req.end(input.body);
+  });
 }

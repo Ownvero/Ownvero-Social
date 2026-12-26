@@ -11,6 +11,7 @@ import {
   youtubeAdapter,
 } from './social-adapters';
 import type { PublishRequest, PublishResult, SocialProviderAdapter } from './types';
+import { livePlatformsAllowed } from '../access';
 import { randomId } from '../crypto';
 
 export const PROVIDER_ADAPTERS: Record<ProviderId, SocialProviderAdapter> = {
@@ -47,6 +48,7 @@ export interface ProviderReadinessItem {
 
 /** Key names and redirect addresses are only for the person who runs the app, not its customers. */
 export function getProviderReadiness(origin: string, isOperator: boolean): ProviderReadinessItem[] {
+  const live = livePlatformsAllowed();
   return PROVIDER_IDS.map((id) => {
     const cap = PROVIDER_CATALOG[id];
     const adapter = PROVIDER_ADAPTERS[id];
@@ -56,8 +58,9 @@ export function getProviderReadiness(origin: string, isOperator: boolean): Provi
       shortName: cap.shortName,
       tagline: cap.tagline,
       authBadge: cap.authBadge,
-      authKind: cap.authKind,
-      configured: adapter.isConfigured(),
+      // With real platforms off, every platform is offered as a practice channel only.
+      authKind: live ? cap.authKind : 'oauth2',
+      configured: live && adapter.isConfigured(),
       missingEnvVars: isOperator ? adapter.getMissingEnvVars() : [],
       redirectUri: isOperator ? adapter.getRedirectUri(origin) : '',
       docsSetupSummary: isOperator ? cap.docsSetupSummary : '',

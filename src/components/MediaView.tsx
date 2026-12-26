@@ -2,11 +2,12 @@
 
 import { useRef, useState } from 'react';
 import { Film, Folder, Image as ImageIcon, Send, Trash2, Upload } from 'lucide-react';
-import type { MediaAsset } from './types';
+import type { MediaAsset, StorageUsage } from './types';
 import { uploadMedia } from './uploadMedia';
 
 interface MediaViewProps {
   assets: MediaAsset[];
+  storage: StorageUsage | null;
   onRefresh: () => void;
   onUseAssetInComposer: (assetId: string) => void;
 }
@@ -17,7 +18,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaViewProps) {
+export function MediaView({ assets, storage, onRefresh, onUseAssetInComposer }: MediaViewProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [folderFilter, setFolderFilter] = useState<string>('ALL');
   const [dragging, setDragging] = useState(false);
@@ -54,8 +55,28 @@ export function MediaView({ assets, onRefresh, onUseAssetInComposer }: MediaView
     onRefresh();
   }
 
+  const full = storage?.quotaBytes ? Math.min(100, Math.round((storage.usedBytes / storage.quotaBytes) * 100)) : null;
+
   return (
     <div className="space-y-5">
+      {storage && storage.quotaBytes !== null && full !== null && (
+        <div className="max-w-sm">
+          <p className={`text-xs tabular-nums ${full >= 90 ? 'font-medium text-red-700' : 'text-[#5c5b56]'}`}>
+            {formatBytes(storage.usedBytes)} of {formatBytes(storage.quotaBytes)} used
+            {full >= 90 ? '. Delete files you no longer need to make room.' : ''}
+          </p>
+          <div
+            role="meter"
+            aria-label="Storage used"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={full}
+            className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#e5e4de]"
+          >
+            <div className={`h-full ${full >= 90 ? 'bg-red-600' : 'bg-[#0f766e]'}`} style={{ width: `${full}%` }} />
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {folders.map((folder) => (

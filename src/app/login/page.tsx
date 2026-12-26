@@ -49,6 +49,8 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [tokens, setTokens] = useState<{ verify?: string; reset?: string; invite?: string }>({});
   const [invite, setInvite] = useState<Invite | null>(null);
+  const [signup, setSignup] = useState<'open' | 'invite' | 'setup'>('open');
+  const [setupCode, setSetupCode] = useState('');
   const [signedInAs, setSignedInAs] = useState<string | null>(null);
 
   useEffect(() => {
@@ -64,7 +66,17 @@ export default function LoginPage() {
     if (params.has('create')) setMode('register');
     if (reset) setMode('reset');
     if (verify) setNotice('Sign in to finish confirming your email.');
-    if (!inviteToken || reset) return;
+    if (!inviteToken || reset) {
+      void fetch('/api/v1/auth/session')
+        .then((r) => r.json())
+        .then((session) => {
+          setSignup(session.signup ?? 'open');
+          if (session.signup === 'setup') setMode('register');
+          else if (session.signup === 'invite') setMode((m) => (m === 'register' ? 'login' : m));
+        })
+        .catch(() => setError('Could not reach server.'));
+      return;
+    }
 
     void (async () => {
       const [found, session] = await Promise.all([
@@ -124,7 +136,7 @@ export default function LoginPage() {
         '/api/v1/auth/session',
         mode === 'login'
           ? { action: 'login', email, password, verifyToken: tokens.verify, inviteToken: tokens.invite }
-          : { action: 'register', email, name, password, workspaceName, inviteToken: tokens.invite }
+          : { action: 'register', email, name, password, workspaceName, setupCode: setupCode || undefined, inviteToken: tokens.invite }
       );
       if (!ok) setError(data.error || 'Authentication failed.');
       else if (data.checkEmail) {
@@ -199,6 +211,18 @@ export default function LoginPage() {
           <h1 className="mt-6 text-base font-semibold text-[#141413]">
             {mode === 'forgot' ? 'Reset your password' : 'Choose a new password'}
           </h1>
+        ) : signup === 'setup' ? (
+          <div className="mt-6">
+            <h1 className="text-base font-semibold text-[#141413]">Set up this server</h1>
+            <p className="mt-1 text-xs text-[#5c5b56]">
+              This first account runs the app. The setup code is the value of SETUP_CODE in the server settings.
+            </p>
+          </div>
+        ) : signup === 'invite' && !invite ? (
+          <div className="mt-6">
+            <h1 className="text-base font-semibold text-[#141413]">Sign in</h1>
+            <p className="mt-1 text-xs text-[#5c5b56]">New accounts are by invitation. Open the link in your invite to create one.</p>
+          </div>
         ) : (
           <div className="mt-6 grid grid-cols-2 rounded-lg bg-[#f2f1ed] p-1 text-xs font-medium">
             {(['login', 'register'] as const).map((m) => (
@@ -223,6 +247,9 @@ export default function LoginPage() {
 
         {!signedInAs && (
           <form onSubmit={onSubmit} className="mt-6 space-y-4">
+            {mode === 'register' && signup === 'setup' && (
+              <Field id="setup-code" label="Setup code" type="password" required autoComplete="off" value={setupCode} onChange={(e) => setSetupCode(e.target.value)} />
+            )}
             {mode === 'register' && (
               <Field id="name" label="Full name" required minLength={2} maxLength={80} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Alex Morgan" />
             )}

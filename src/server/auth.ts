@@ -51,6 +51,8 @@ export function hasMinRole(actual: WorkspaceRole, required: WorkspaceRole): bool
   return roleRank(actual) >= roleRank(required);
 }
 
+const FIRST_USER_LOCK = 727_002;
+
 interface NewUser {
   email: string;
   name: string;
@@ -61,8 +63,13 @@ interface NewUser {
 
 export async function createUser(tx: DbClient, input: NewUser): Promise<string> {
   const userId = randomId('usr');
-  const existingCount = await tx.query<{ c: string }>('SELECT COUNT(*)::text AS c FROM users');
-  const isFirstUser = Number(existingCount.rows[0]?.c ?? 0) === 0;
+  const isEmpty = async () => (await tx.query('SELECT 1 FROM users LIMIT 1')).rows.length === 0;
+  let isFirstUser = await isEmpty();
+  if (isFirstUser) {
+    // Two people signing up at the same moment must not both end up running the app.
+    await tx.query('SELECT pg_advisory_xact_lock($1)', [FIRST_USER_LOCK]);
+    isFirstUser = await isEmpty();
+  }
   await tx.query(
     `INSERT INTO users (id, email, name, password_hash, is_operator)
      VALUES ($1, $2, $3, $4, $5)`,

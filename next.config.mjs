@@ -19,6 +19,11 @@ const nextConfig = {
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
         ],
       },
+      {
+        // Answers and files are never pages. Pages get their policy in src/proxy.ts.
+        source: '/api/(.*)',
+        headers: [{ key: 'Content-Security-Policy', value: "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox" }],
+      },
     ];
   },
 };

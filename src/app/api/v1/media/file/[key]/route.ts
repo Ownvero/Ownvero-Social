@@ -1,26 +1,63 @@
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { NextResponse, type NextRequest } from 'next/server';
-import { resolveLocalMediaFile } from '@/server/media';
+import { resolveAuthFromRequest } from '@/server/auth';
+import { getDb } from '@/server/db';
+import { isValidMediaLink, presignObject, resolveLocalMediaFile } from '@/server/media';
 
 export const dynamic = 'force-dynamic';
 
+const OBJECT_LINK_SECONDS = 5 * 60;
+const notFound = () => NextResponse.json({ error: 'Media asset not found.' }, { status: 404 });
+
+/** Where the file is, if this person is in the team it belongs to. */
+async function findForMember(req: NextRequest, name: string): Promise<{ driver: string; storageKey: string } | null> {
+  const ctx = await resolveAuthFromRequest(req);
+  if (!ctx) return null;
+  const db = await getDb();
+  const res = await db.query<{ storage_driver: string; storage_key: string }>(
+    `SELECT storage_driver, storage_key FROM media_assets
+     WHERE workspace_id = ANY($3::text[]) AND ((storage_driver = 'local' AND storage_key = $1) OR (storage_driver = 's3' AND id = $2))`,
+    [name, name.replace(/\.[a-z0-9]+$/, ''), ctx.workspaces.map((w) => w.id)]
+  );
+  const row = res.rows[0];
+  return row ? { driver: row.storage_driver, storageKey: row.storage_key } : null;
+}
+
+/** Opens for people in the team, and for anyone with a signed link that has not expired. */
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ key: string }> }
 ) {
   const { key } = await context.params;
-  const resolved = resolveLocalMediaFile(key);
-  if (!resolved) {
-    return NextResponse.json({ error: 'Media asset not found.' }, { status: 404 });
+  if (!isValidMediaLink(key, req.nextUrl.searchParams)) {
+    if (req.nextUrl.searchParams.has('signature')) {
+      return NextResponse.json({ error: 'This media link has expired or is not valid.' }, { status: 403 });
+    }
+    // The same answer for "no such file" and "not yours", so file names cannot be tested.
+    const found = await findForMember(req, key);
+    if (!found) return notFound();
+    if (found.driver === 's3') {
+      return NextResponse.redirect(await presignObject(found.storageKey, OBJECT_LINK_SECONDS), {
+        status: 302,
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
   }
+  const resolved = resolveLocalMediaFile(key);
+  if (!resolved) return notFound();
 
   const { size } = fs.statSync(resolved.filePath);
+  // A file never changes under the same name.
+  const etag = `"${key}"`;
   const headers: Record<string, string> = {
     'Content-Type': resolved.mimeType,
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    // Kept by the browser but asked about each time, so signing out or an expired link ends access. Never by a CDN.
+    'Cache-Control': 'private, no-cache',
+    ETag: etag,
     'Accept-Ranges': 'bytes',
   };
+  if (req.headers.get('if-none-match') === etag) return new NextResponse(null, { status: 304, headers });
 
   let start = 0;
   let end = size - 1;

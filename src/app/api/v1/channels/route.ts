@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { getAppOrigin, getDb, isDemoMode } from '@/server/db';
 import { encryptSecret, randomId } from '@/server/crypto';
+import { assertLivePlatforms, sandboxAllowed } from '@/server/access';
 import { recordAuditLog } from '@/server/auth';
 import { getProviderReadiness } from '@/server/providers/registry';
 import { authenticateBlueskyCredentials } from '@/server/providers/social-adapters';
@@ -41,8 +42,6 @@ const ConnectChannelSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
-/** A practice channel reports posts as published without sending them, so real customers must not get one. */
-const sandboxAllowed = () => isDemoMode() || process.env.ALLOW_SANDBOX_CHANNELS === 'true';
 const SANDBOX_REFUSED = 'Sandbox connections are disabled in production mode. Use live OAuth.';
 
 export async function GET(req: NextRequest) {
@@ -65,6 +64,7 @@ export async function GET(req: NextRequest) {
       channels: rows.rows,
       readiness: getProviderReadiness(getAppOrigin(), guard.ctx.user.isOperator),
       demoMode: isDemoMode(),
+      practiceChannels: sandboxAllowed(),
     });
   } catch (err) {
     return handleRouteError(err);
@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
     const body = ConnectChannelSchema.parse(await readJson(req));
 
     if (body.kind === 'bluesky') {
+      assertLivePlatforms();
       const account = await authenticateBlueskyCredentials({
         handle: body.handle,
         appPassword: body.appPassword,
@@ -128,6 +129,7 @@ export async function POST(req: NextRequest) {
         return fail('Only Owners or Admins can import direct channel tokens.', 403);
       }
       if (body.connectionMode === 'sandbox' && !sandboxAllowed()) return fail(SANDBOX_REFUSED, 403);
+      if (body.connectionMode === 'live') assertLivePlatforms();
       const id = randomId('ch');
       const expiresAt = body.expiresInSeconds
         ? new Date(Date.now() + body.expiresInSeconds * 1000).toISOString()

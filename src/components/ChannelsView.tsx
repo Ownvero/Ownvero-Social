@@ -18,7 +18,7 @@ import { ProviderIcon, ProviderPill, StatusBadge } from './ProviderBadge';
 interface ChannelsViewProps {
   channels: SocialChannel[];
   readiness: ProviderReadiness[];
-  demoMode: boolean;
+  practiceChannels: boolean;
   /** Runs the app itself. Customers never see how platforms are set up. */
   isOperator: boolean;
   oauthNotice: { type: 'success' | 'error'; text: string } | null;
@@ -31,7 +31,7 @@ const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function ChannelsView({
   channels,
   readiness,
-  demoMode,
+  practiceChannels,
   isOperator,
   oauthNotice,
   onRefresh,
@@ -446,7 +446,7 @@ export function ChannelsView({
                           Configure keys
                         </button>
                       )}
-                      {demoMode && (
+                      {practiceChannels && (
                         <button
                           type="button"
                           onClick={() => setConnectingProvider(p.id)}

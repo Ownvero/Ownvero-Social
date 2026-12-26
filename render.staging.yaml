@@ -1,0 +1,62 @@
+# Staging only. Nothing here shares a name, a database, a disk or a key with production (render.yaml).
+# Create it in Render as a new Blueprint with the Blueprint path "render.staging.yaml".
+# Creating it costs money and needs approval first. See docs/STAGING.md.
+databases:
+  - name: ownvero-social-staging-db
+    databaseName: ownvero_social_staging
+    user: ownvero_staging
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: "16"
+    # No connections from outside Render.
+    ipAllowList: []
+
+services:
+  - type: web
+    name: ownvero-social-staging
+    runtime: node
+    plan: starter
+    region: frankfurt
+    branch: claude/kind-mccarthy-m4ki0e
+    # A new version only goes out when someone presses Deploy.
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    # exec, so the server itself receives the stop signal and can finish a post it is sending.
+    startCommand: npm run migrate && exec node node_modules/next/dist/bin/next start -H 0.0.0.0 -p 3000
+    healthCheckPath: /api/v1/health/ready
+    maxShutdownDelaySeconds: 120
+    disk:
+      name: ownvero-social-staging-media
+      mountPath: /opt/render/project/src/.data/media
+      sizeGB: 5
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: APP_ENVIRONMENT
+        value: staging
+      - key: DEMO_MODE
+        value: "false"
+      - key: ENABLE_IN_PROCESS_WORKER
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ownvero-social-staging-db
+          property: connectionString
+      # Made by Render for staging alone. Never copy the production key here.
+      - key: MASTER_KEY
+        generateValue: true
+      # Needed once, to create the first account.
+      - key: SETUP_CODE
+        generateValue: true
+      - key: SIGNUP_MODE
+        value: invite
+      - key: WORKSPACE_STORAGE_QUOTA_MB
+        value: "2500"
+      # Practice channels only. Turning this on needs approval for named test accounts,
+      # and separate developer apps with their own keys: docs/TEST-ACCOUNT-CHECKLIST.md.
+      - key: LIVE_PLATFORMS
+        value: "off"
+      - key: ALLOW_SANDBOX_CHANNELS
+        value: "true"
+      - key: OPERATOR_NAME
+        value: Ownvero Social (staging)

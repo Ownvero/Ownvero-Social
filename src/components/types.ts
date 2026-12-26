@@ -89,6 +89,11 @@ export interface PostRecord {
   tags: Array<{ id: string; name: string; color: string }>;
 }
 
+export interface StorageUsage {
+  usedBytes: number;
+  quotaBytes: number | null;
+}
+
 export interface MediaAsset {
   id: string;
   filename: string;

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { assertLivePlatforms } from '@/server/access';
 import { getDb } from '@/server/db';
 import { generatePkcePair } from '@/server/crypto';
 import { getProviderAdapter } from '@/server/providers/registry';
@@ -14,6 +15,7 @@ export async function GET(
   try {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
+    assertLivePlatforms();
     const { provider } = await context.params;
     const adapter = getProviderAdapter(provider);
     const origin = resolveRequestOrigin(req);

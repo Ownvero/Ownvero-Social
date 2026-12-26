@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { StudioShell } from '@/components/StudioShell';
 import { FrontPage } from '@/components/FrontPage';
 import { resolveAuthFromRequest } from '@/server/auth';
+import { signupMode } from '@/server/access';
 import { getAppOrigin } from '@/server/db';
 
 export const dynamic = 'force-dynamic';
@@ -23,5 +24,5 @@ export function generateMetadata(): Metadata {
 /** Visitors see what this is; anyone signed in goes straight to their calendar. */
 export default async function HomePage() {
   const signedIn = await resolveAuthFromRequest();
-  return signedIn ? <StudioShell initialTab="calendar" /> : <FrontPage />;
+  return signedIn ? <StudioShell initialTab="calendar" /> : <FrontPage invitationOnly={signupMode() === 'invite'} />;
 }

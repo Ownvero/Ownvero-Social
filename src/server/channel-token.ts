@@ -1,3 +1,4 @@
+import { assertLivePlatforms, livePlatformsAllowed } from './access';
 import { decryptSecret, encryptSecret } from './crypto';
 import type { DbClient } from './db';
 import { getProviderAdapter } from './providers/registry';
@@ -79,6 +80,8 @@ const expiresSoon = (ch: { token_expires_at: string | null }, before: number) =>
 
 /** The channel's access token, renewed first when it is about to expire. */
 export async function getAccessToken(db: DbClient, ch: ChannelCredentials, now = Date.now()): Promise<string> {
+  // Every use of a real login passes here, so this holds even for channels from a copied database.
+  assertLivePlatforms();
   const before = now + 15 * 60_000;
   return expiresSoon(ch, before) && ch.refresh_token_enc
     ? refreshChannelToken(db, ch.id, before)
@@ -94,7 +97,7 @@ let nextCheck = 0;
  * time alone would lose any channel that happens not to post in its last minutes.
  */
 export async function renewExpiringLogins(db: DbClient, now = Date.now()): Promise<number> {
-  if (now < nextCheck) return 0;
+  if (now < nextCheck || !livePlatformsAllowed()) return 0;
   nextCheck = now + CHECK_EVERY_MS;
   const due = await db.query<ChannelCredentials>(
     `SELECT id, provider, access_token_enc, refresh_token_enc, token_expires_at

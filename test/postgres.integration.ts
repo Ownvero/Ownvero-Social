@@ -10,6 +10,7 @@ import { getAccessToken, type ChannelCredentials } from '../src/server/channel-t
 import { decryptSecret, encryptSecret } from '../src/server/crypto';
 import { createDbClient, listMigrations, runMigrations, type DbClient } from '../src/server/db';
 import { processDueVariants, type PublishExecutor } from '../src/server/scheduler';
+import { reserveUpload, storageUsage } from '../src/server/storage-quota';
 
 /**
  * What only a real server can show: several processes at once, dropped connections, backup and restore.
@@ -247,6 +248,26 @@ test('stopping a worker finishes the post being sent and leaves the rest', optio
   const rows = await db.query<{ status: string }>('SELECT status FROM post_variants ORDER BY status');
   assert.deepEqual(rows.rows.map((r) => r.status), ['PUBLISHED', 'QUEUED', 'QUEUED']);
   assert.equal((await db.query('SELECT 1 FROM worker_heartbeats')).rows.length, 0);
+});
+
+test('uploads on several connections cannot pass a limit together, and only one person becomes the operator', options, async (t) => {
+  const { connect } = await database(t);
+  const db = await connect();
+  await runMigrations(db);
+  const people = await Promise.all(
+    Array.from({ length: 6 }, (_, i) => createUserWithWorkspace(db, { email: `p${i}@b.test`, name: 'P', password: 'Password!2026' }))
+  );
+  assert.equal((await db.query('SELECT 1 FROM users WHERE is_operator')).rows.length, 1);
+
+  const MB = 1024 * 1024;
+  const { workspaceId } = people[0]!;
+  await db.query('UPDATE workspaces SET storage_quota_bytes = $1 WHERE id = $2', [100 * MB, workspaceId]);
+  const others = await Promise.all([connect(), connect(), connect()]);
+  const results = await Promise.allSettled(
+    Array.from({ length: 24 }, (_, i) => reserveUpload(others[i % 3]!, { workspaceId, uploadId: null, totalBytes: 30 * MB }))
+  );
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 3);
+  assert.deepEqual(await storageUsage(db, workspaceId), { usedBytes: 90 * MB, quotaBytes: 100 * MB });
 });
 
 test('a separate worker refuses the embedded database', async (t) => {

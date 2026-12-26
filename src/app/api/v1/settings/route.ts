@@ -13,6 +13,8 @@ import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http
 
 export const dynamic = 'force-dynamic';
 
+const MAX_WEBHOOKS = 20;
+
 const SettingsActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('tag'), name: z.string().min(1).max(40), color: z.string().regex(/^#[0-9a-fA-F]{6}$/) }),
   z.object({ kind: z.literal('signature'), name: z.string().min(1).max(60), content: z.string().min(1).max(1000), autoAppend: z.boolean().default(false) }),
@@ -127,6 +129,8 @@ export async function POST(req: NextRequest) {
         return fail('Only Owners or Admins can manage webhooks.', 403);
       }
       await assertPublicUrl(body.url, { httpsOnly: true });
+      const existing = await db.query<{ n: string }>('SELECT COUNT(*)::text AS n FROM webhooks WHERE workspace_id = $1', [wsId]);
+      if (Number(existing.rows[0]!.n) >= MAX_WEBHOOKS) return fail(`A team can have up to ${MAX_WEBHOOKS} webhooks.`, 409);
       const id = randomId('wh');
       const signingSecret = `whsec_${crypto.randomBytes(20).toString('hex')}`;
       await db.query(

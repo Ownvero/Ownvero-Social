@@ -234,7 +234,7 @@ test.describe('Ownvero Social Publishing Studio E2E', () => {
           photo: near(100, 800, [32, 64, 192]),
           guideNotSaved: near(540, 250, [26, 52, 157]),
         };
-      }, new URL(src).pathname);
+      }, new URL(src, page.url()).pathname);
     };
     await editor.getByRole('button', { name: 'Done' }).click();
     await expect(editor).toBeHidden();

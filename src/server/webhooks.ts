@@ -1,5 +1,5 @@
 import type { DbClient } from './db';
-import { assertPublicUrl } from './net-guard';
+import { postToPublicUrl } from './net-guard';
 import { decryptSecret, randomId, signWebhookPayload } from './crypto';
 
 export async function dispatchWorkspaceWebhooks(
@@ -20,10 +20,10 @@ export async function dispatchWorkspaceWebhooks(
     [workspaceId]
   );
 
-  let sent = 0;
-  for (const hook of res.rows) {
+  // Together, so a team's slow receivers hold up its post for one time limit and not one after another.
+  const deliver = async (hook: (typeof res.rows)[number]): Promise<number> => {
     const subscribed = Array.isArray(hook.events) ? hook.events : [];
-    if (!subscribed.includes(event) && !subscribed.includes('*')) continue;
+    if (!subscribed.includes(event) && !subscribed.includes('*')) return 0;
 
     const timestamp = String(Math.floor(Date.now() / 1000));
     const envelope = { event, workspaceId, timestamp, data: payload };
@@ -33,17 +33,13 @@ export async function dispatchWorkspaceWebhooks(
       const secret = decryptSecret(hook.secret_enc);
       signature = signWebhookPayload(secret, timestamp, rawBody);
     } catch {
-      continue;
+      return 0;
     }
 
     let status: number | null = null;
     let bodyText = '';
     try {
-      await assertPublicUrl(hook.url, { httpsOnly: false });
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
-      const response = await fetch(hook.url, {
-        method: 'POST',
+      const reply = await postToPublicUrl(hook.url, {
         headers: {
           'Content-Type': 'application/json',
           'X-Ownvero-Event': event,
@@ -51,12 +47,12 @@ export async function dispatchWorkspaceWebhooks(
           'X-Ownvero-Signature': signature,
         },
         body: rawBody,
-        redirect: 'manual',
-        signal: controller.signal,
+        timeoutMs: 5000,
+        maxReplyBytes: 500,
       });
-      clearTimeout(timeout);
-      status = response.status;
-      bodyText = (await response.text()).slice(0, 500);
+      status = reply.status;
+      // PostgreSQL text cannot hold a zero byte, which a binary reply may contain.
+      bodyText = reply.text.replaceAll('\0', '');
     } catch (err) {
       status = 0;
       bodyText = err instanceof Error ? err.message.slice(0, 500) : 'Network failure';
@@ -71,8 +67,9 @@ export async function dispatchWorkspaceWebhooks(
       `UPDATE webhooks SET last_status = $1, last_triggered_at = NOW() WHERE id = $2`,
       [status, hook.id]
     );
-    sent++;
-  }
+    return 1;
+  };
 
-  return sent;
+  const sent = await Promise.all(res.rows.map(deliver));
+  return sent.reduce((sum, n) => sum + n, 0);
 }

@@ -1,6 +1,7 @@
 import type { DbClient } from './db';
 import { getAccessToken, markReconnectRequired, type ChannelCredentials } from './channel-token';
 import { decryptSecret, randomId } from './crypto';
+import { PLATFORM_LINK_SECONDS, signedMediaUrl } from './media';
 import { getProviderAdapter, simulateSandboxPublish } from './providers/registry';
 import {
   PermanentPublishError,
@@ -375,13 +376,15 @@ async function deliver(db: DbClient, { variant, owner, uncertain }: Claim, optio
       const medRes = await db.query<{
         id: string;
         public_url: string;
+        storage_driver: string;
+        storage_key: string;
         mime_type: string;
         kind: 'image' | 'video';
         filename: string;
         bytes: number;
         alt_text: string;
       }>(
-        `SELECT id, public_url, mime_type, kind, filename, bytes, alt_text
+        `SELECT id, public_url, storage_driver, storage_key, mime_type, kind, filename, bytes, alt_text
          FROM media_assets
          WHERE workspace_id = $1 AND id = ANY($2::text[])`,
         [variant.workspace_id, allMediaIds]
@@ -389,7 +392,11 @@ async function deliver(db: DbClient, { variant, owner, uncertain }: Claim, optio
       for (const m of medRes.rows) {
         mediaById[m.id] = {
           id: m.id,
-          publicUrl: m.public_url,
+          // Made for this attempt, so a retry hours later does not hand out an expired link.
+          publicUrl: await signedMediaUrl(
+            { storageDriver: m.storage_driver, storageKey: m.storage_key, publicUrl: m.public_url },
+            PLATFORM_LINK_SECONDS
+          ),
           mimeType: m.mime_type,
           kind: m.kind,
           filename: m.filename,

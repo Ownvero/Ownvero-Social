@@ -1,6 +1,6 @@
 /**
- * Runs every browser test against the production build. The specs need three differently configured
- * servers (demo, demo with email, and a real sign-up instance), each on its own empty database.
+ * Runs every browser test against the production build. The specs need four differently configured
+ * servers (demo, demo with email, a real sign-up instance, and staging), each on its own empty database.
  *
  *   npm run build && npm run test:e2e:all
  *
@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const MAIL_PORT = '3109';
+const SETUP_CODE = 'browser-test-setup-code';
 const root = process.cwd();
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'ovp-e2e-'));
 const servers = [];
@@ -61,17 +62,27 @@ let failed = 1;
 try {
   const demo = serve('demo', 3105, { DEMO_MODE: 'true' });
   // The front page shows a Connect link for platforms whose keys are set. Nothing is ever sent to Google.
-  const front = serve('front', 3106, { DEMO_MODE: 'false', YOUTUBE_CLIENT_ID: 'test', YOUTUBE_CLIENT_SECRET: 'test' });
+  const front = serve('front', 3106, { DEMO_MODE: 'false', SETUP_CODE, YOUTUBE_CLIENT_ID: 'test', YOUTUBE_CLIENT_SECRET: 'test' });
   const mail = serve('mail', 3107, {
     DEMO_MODE: 'true',
     EMAIL_API_URL: `http://127.0.0.1:${MAIL_PORT}`,
     RESEND_API_KEY: 'test',
     EMAIL_FROM: 'Test <test@example.test>',
   });
-  await Promise.all([demo, front, mail].map(ready));
+  const staging = serve('staging', 3108, {
+    DEMO_MODE: 'false',
+    SETUP_CODE,
+    APP_ENVIRONMENT: 'staging',
+    SIGNUP_MODE: 'invite',
+    LIVE_PLATFORMS: 'off',
+    ALLOW_SANDBOX_CHANNELS: 'true',
+    WORKSPACE_STORAGE_QUOTA_MB: '5',
+    ENABLE_IN_PROCESS_WORKER: 'true',
+  });
+  await Promise.all([demo, front, mail, staging].map(ready));
   // One worker per server: the specs in a run share that server's demo workspace.
   const extra = process.argv.slice(2);
-  const main = await playwright(['--workers=1', ...extra], { TEST_URL: demo.url, FRONT_URL: front.url, MAIL_PORT: '' });
+  const main = await playwright(['--workers=1', ...extra], { TEST_URL: demo.url, FRONT_URL: front.url, STAGING_URL: staging.url, SETUP_CODE, MAIL_PORT: '' });
   const email = extra.length
     ? 0
     : await playwright(['--workers=1', 'e2e/accounts.spec.ts', '-g', 'confirmed by email'], { TEST_URL: mail.url, MAIL_PORT });

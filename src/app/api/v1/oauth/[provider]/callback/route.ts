@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { assertLivePlatforms } from '@/server/access';
 import { getDb } from '@/server/db';
 import { encryptSecret, randomId } from '@/server/crypto';
 import { recordAuditLog, resolveAuthFromRequest } from '@/server/auth';
@@ -35,6 +36,7 @@ export async function GET(
   if (!code || !state) return back('Missing authorization code or state. Please click Connect again.');
 
   try {
+    assertLivePlatforms();
     const db = await getDb();
     const auth = await resolveAuthFromRequest(req, db);
     if (!auth) return back(`Sign in at ${origin} first, then click Connect again.`);

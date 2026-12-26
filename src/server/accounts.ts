@@ -2,14 +2,10 @@ import crypto from 'node:crypto';
 import type { DbClient } from './db';
 import { createWorkspaceFor, recordAuditLog } from './auth';
 import { hashPassword, hashToken } from './crypto';
+import { AccountError, signupMode } from './access';
 import type { WorkspaceRole } from '@/shared/contracts';
 
-/** A problem the visitor can understand and act on. */
-export class AccountError extends Error {
-  constructor(message: string, readonly status = 400) {
-    super(message);
-  }
-}
+export { AccountError };
 
 const TOKEN_HOURS = { verify: 24, reset: 1 } as const;
 
@@ -112,12 +108,16 @@ export async function acceptInvite(db: DbClient, userId: string, token: string):
 /** Someone removed from their only team would otherwise have nowhere to land, and could never sign in. */
 export async function ensureWorkspace(db: DbClient, userId: string): Promise<string> {
   return db.transaction(async (tx) => {
-    const user = await tx.query<{ name: string }>('SELECT name FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    const user = await tx.query<{ name: string; is_operator: boolean }>('SELECT name, is_operator FROM users WHERE id = $1 FOR UPDATE', [userId]);
     const first = await tx.query<{ workspace_id: string }>(
       'SELECT workspace_id FROM workspace_members WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1',
       [userId]
     );
-    return first.rows[0]?.workspace_id ?? createWorkspaceFor(tx, userId, `${user.rows[0]!.name}'s Workspace`);
+    if (first.rows[0]) return first.rows[0].workspace_id;
+    if (signupMode() === 'invite' && !user.rows[0]!.is_operator) {
+      throw new AccountError('You are not in a team on this server. Ask for an invite, and open its link to sign in.', 403);
+    }
+    return createWorkspaceFor(tx, userId, `${user.rows[0]!.name}'s Workspace`);
   });
 }
 

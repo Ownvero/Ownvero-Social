@@ -237,7 +237,7 @@ test('Facebook gets a JPEG copy of a photo type it does not list', async (t) => 
   const calls = mockApi(t, [['/photos', () => ({ id: '1' })]]);
   const w = { id: 'w', kind: 'image' as const, publicUrl: url('w.webp'), mimeType: 'image/webp', filename: 'w.webp', bytes: 100 };
   await publishToFacebook(request([['Hi', ['w']]], { mediaById: { w } }));
-  assert.match(String(calls[0]!.json.url), /\/tmp_\w+\.jpg$/);
+  assert.match(String(calls[0]!.json.url), /\/tmp_\w+\.jpg\?expires=\d+&signature=[\w-]+$/);
   assert.deepEqual(fs.readdirSync('.data/media').filter((n) => n.startsWith('tmp_')), []);
 });
 

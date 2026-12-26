@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { SESSION_COOKIE_NAME } from '@/server/auth';
 import { hashToken, randomId } from '@/server/crypto';
+import { maxOwnedWorkspaces, signupMode } from '@/server/access';
 import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
@@ -40,6 +41,10 @@ export async function POST(req: NextRequest) {
     if ('response' in guard) return guard.response;
     const db = await getDb();
     const body = CreateWorkspaceSchema.parse(await readJson(req));
+    if (guard.ctx.authMethod === 'api_key') return fail('Sign in to create a workspace.', 403);
+    if (signupMode() === 'invite' && !guard.ctx.user.isOperator) {
+      return fail('Only the person who runs this server can create workspaces here.', 403);
+    }
 
     const id = randomId('ws');
     const slugBase = body.name
@@ -49,7 +54,14 @@ export async function POST(req: NextRequest) {
       .slice(0, 32);
     const slug = `${slugBase || 'workspace'}-${crypto.randomBytes(3).toString('hex')}`;
 
-    await db.transaction(async (tx) => {
+    // Storage is limited per workspace, so an unlimited number of them would be unlimited storage.
+    const allowed = await db.transaction(async (tx) => {
+      await tx.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [guard.ctx.user.id]);
+      const owned = await tx.query<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM workspace_members WHERE user_id = $1 AND role = 'OWNER'`,
+        [guard.ctx.user.id]
+      );
+      if (Number(owned.rows[0]!.n) >= maxOwnedWorkspaces()) return false;
       await tx.query(
         `INSERT INTO workspaces (id, name, slug, timezone, require_approval)
          VALUES ($1, $2, $3, $4, $5)`,
@@ -60,7 +72,9 @@ export async function POST(req: NextRequest) {
          VALUES ($1, $2, 'OWNER')`,
         [id, guard.ctx.user.id]
       );
+      return true;
     });
+    if (!allowed) return fail(`You can own up to ${maxOwnedWorkspaces()} workspaces.`, 409);
 
     const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
     if (token) {
