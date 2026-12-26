@@ -14,6 +14,9 @@ In `.env`, set:
 | --- | --- |
 | `POSTGRES_PASSWORD` | Output of `openssl rand -hex 24` |
 | `MASTER_KEY` | Output of `openssl rand -hex 32`. Store a copy somewhere else as well. |
+| `SETUP_CODE` | Output of `openssl rand -hex 16`. Needed once, for the first account. |
+| `SIGNUP_MODE` | `invite` for invited people only, `open` for anyone |
+| `WORKSPACE_STORAGE_QUOTA_MB` | Storage for each team in MB. Empty means no limit. |
 | `DEMO_MODE` | `false` |
 | `APP_ORIGIN` | Your public address, for example `https://social.example.com` |
 
@@ -21,7 +24,7 @@ In `.env`, set:
 docker compose up -d --build --wait
 ```
 
-The first account to sign up runs the app and sees the platform setup. Add the platform keys as described in [providers-setup.md](providers-setup.md).
+Open `/login` and enter the setup code. This first account runs the app and sees the platform setup. Add the platform keys as described in [providers-setup.md](providers-setup.md).
 
 **Coming from an older version:** the database password used to have a default. If you never set one, put `POSTGRES_PASSWORD=ownvero_dev_change_me` in `.env`, because the existing database still uses it.
 
@@ -31,7 +34,23 @@ The Node and PostgreSQL images are pinned by digest, and direct dependencies by 
 
 ## Size and limits
 
-The website and the worker each run within 512 MB (`WEB_MEMORY`, `WORKER_MEMORY`). Measured results are in [RELEASE-READINESS.md](../RELEASE-READINESS.md). Uploads are limited to 2,000 MB per video and 50 MB per photo. There is no storage limit per team yet, so watch the free disk space, or use S3 storage.
+The website and the worker each run within 512 MB (`WEB_MEMORY`, `WORKER_MEMORY`). Measured results are in [RELEASE-READINESS.md](../RELEASE-READINESS.md). Uploads are limited to 2,000 MB per video and 50 MB per photo. `WORKSPACE_STORAGE_QUOTA_MB` limits each team, including uploads that are still running. Uploads also stop while less than 256 MB of disk is free. Teams share the disk, so their limits together should fit on it. To see what each team uses:
+
+```sh
+docker compose exec web npm run storage-quota
+```
+
+To give one team its own limit, here 5,000 MB:
+
+```sh
+docker compose exec web npm run storage-quota -- <workspace id> 5000
+```
+
+## Who can open media
+
+Members of the team, while signed in. Platforms get a signed link for each attempt, which works for two hours. API clients get one that works for an hour (`public_url_expires_at`); do not store it, ask for the list again.
+
+With S3 storage the bucket can and should be private. The key needs `PutObject`, `GetObject` and `DeleteObject`. For the media editor, allow `GET` from your `APP_ORIGIN` in the bucket's CORS rules. `S3_PUBLIC_BASE_URL` is no longer used for links; it only matters if you go back to an older version.
 
 Set your proxy's request body limit to at least 5 MB. Files are sent in 4 MB pieces, so it does not need to fit a whole video.
 
@@ -63,6 +82,18 @@ docker compose up -d --build --wait
 Migrations run first, one at a time, even when several containers start together. The worker finishes the post it is sending, for up to two minutes. If it is cut off after the post may have gone live, the post is marked as failed with a request to check the platform. It is never sent again automatically.
 
 Migration 005 only adds columns and clears a made-up expiry date on Facebook logins, so the previous version still runs on the updated database.
+
+Migration 006 only adds things as well. After going back to a version before it, media addresses are public again, and storage limits and `SIGNUP_MODE` have no effect.
+
+## Changing `MASTER_KEY`
+
+Take a backup first. Then put the current key in `MASTER_KEY_PREVIOUS`, a new one in `MASTER_KEY`, and restart. Both work now. Next, move the saved logins to the new key:
+
+```sh
+docker compose exec web npm run rotate-key
+```
+
+It changes everything or nothing, and names any login that neither key can read. Afterwards, empty `MASTER_KEY_PREVIOUS` and restart. Keep the old key as long as you keep backups made with it. Links to media that were already given out stop working when the old key is removed.
 
 ## Backup and restore
 

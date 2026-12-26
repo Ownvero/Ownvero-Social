@@ -36,7 +36,7 @@ Continuous Publisher Worker (`src/server/worker.ts`)
 - `users`, `sessions`, `workspaces`, `workspace_members`, `workspace_invites`
 - `oauth_states` (short-lived PKCE verifier + nonce + workspace/user binding)
 - `social_channels` (provider ID, external account ID, username, display name, avatar, encrypted tokens, token expiry, scopes, weekly posting slots JSONB, default signature, status)
-- `media_assets` (workspace-scoped images/videos, storage key, public URL, MIME type, bytes, width/height/duration, folder, tags)
+- `media_assets` (workspace-scoped images/videos, storage key, MIME type, bytes, width/height/duration, folder, tags)
 - `tags`, `signatures`
 - `posts` (workspace-scoped logical post group, status: `DRAFT | IN_REVIEW | APPROVED | QUEUED | PUBLISHING | PUBLISHED | FAILED`, scheduled timestamp, repeat interval, approval metadata, global content, tags)
 - `post_variants` (per-channel delivery record: channel ID, format `POST | REEL | STORY | SHORT | CAROUSEL | THREAD`, slides/items JSONB, media IDs, platform settings JSONB, first-comment/auto-plug config, delivery status, external post ID, permalink, retry count, error message, lease timestamp)
@@ -65,4 +65,7 @@ Both official Meta Instagram login paths are first-class providers:
 - **OAuth CSRF & PKCE:** Every OAuth start stores a cryptographically random `state` + `code_verifier` (S256) bound to `user_id` and `workspace_id` with a 10-minute TTL. The callback only accepts it from the same signed-in user, once.
 - **Strict Tenant Isolation:** Every query validates workspace membership before reading or mutating any channel, post, media asset, API key, or webhook.
 - **No Repeated Posts:** One worker at a time claims a due `post_variants` row (advisory lock, 5-minute renewed lease, `lease_owner`), and each account sends one post at a time. Every adapter calls `beforePublish` just before the request that can make a post public, which stores `publish_started_at`. If the outcome is unknown after that point (lost reply, 5xx, crash), the post becomes `FAILED` with a request to check the platform, and is never sent again automatically. Failures before that point, and clear refusals, are retried.
+- **Media links:** a file opens for signed-in members of its team, or with a link signed with a key derived from `MASTER_KEY`. The worker makes a new link for each publishing attempt. With S3, links are presigned by the storage.
+- **Storage limits:** `src/server/storage-quota.ts` sets space aside before the first byte (`media_uploads`), under a lock on the workspace row.
+- **Access:** `src/server/access.ts` holds the setup code, `SIGNUP_MODE` and `LIVE_PLATFORMS`. `src/proxy.ts` sets the Content-Security-Policy.
 - **Health:** `/api/v1/health/ready`, `/api/v1/health/worker` and the worker's own port; see `docs/SELF-HOSTING.md`.

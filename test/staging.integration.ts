@@ -521,6 +521,8 @@ test('staging shares nothing with production, and nothing goes out by itself', (
   assert.equal(value('LIVE_PLATFORMS'), 'value: "off"');
   assert.equal(value('DEMO_MODE'), 'value: "false"');
   assert.equal(value('APP_ENVIRONMENT'), 'value: staging');
+  // Without a region Render picks Oregon, and the service could not reach its database.
+  assert.deepEqual(staging.match(/region: \S+/g), ['region: frankfurt', 'region: frankfurt']);
   assert.match(staging, /autoDeployTrigger: "off"/);
   assert.match(staging, /ipAllowList: \[\]/);
   assert.doesNotMatch(staging, /CLIENT_|APP_SECRET|TOKEN|RESEND/);

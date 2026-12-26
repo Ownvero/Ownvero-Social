@@ -147,11 +147,12 @@ export function StudioShell({ initialTab = 'calendar' }: { initialTab?: StudioTa
   async function createWorkspace() {
     const name = window.prompt('Workspace name:');
     if (!name || name.trim().length < 2) return;
-    await fetch('/api/v1/workspaces', {
+    const res = await fetch('/api/v1/workspaces', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: name.trim(), timezone: 'UTC' }),
     });
+    if (!res.ok) window.alert((await res.json().catch(() => null))?.error ?? 'Could not create the workspace.');
     await loadWorkspaceData();
   }
 

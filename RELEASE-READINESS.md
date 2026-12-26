@@ -1,5 +1,7 @@
 # Release readiness, 25 December 2026
 
+> **26 December: a staging candidate is ready for approval**, on top of `1117ae3`. It adds invitation-only access, a setup code for the first admin, storage limits and expiring media links. See [docs/STAGING.md](docs/STAGING.md) and [SECURITY-REPORT.md](SECURITY-REPORT.md). Nothing was deployed. The held-back production file has a blocking fault: its database would be created in the wrong region. The results below describe the sprint before it.
+
 **Not ready for a public release. Ready for a staging server and approved test accounts.** The faults found in the publishing core, uploads and deployment are fixed and tested. What remains is outside the code: no post has gone to a real platform yet, and every platform except Bluesky still limits who can connect.
 
 Based on `main` at `830ddde`. Nothing was merged, deployed or posted, and no real account was used.
@@ -82,8 +84,8 @@ Limits and their sources are in [docs/providers-setup.md](docs/providers-setup.m
 1. **Staging on public HTTPS.** Instagram, Threads and Facebook fetch media from the server, which only a real address can prove.
 2. **Alerting** on `/api/v1/health/worker`.
 3. **Backups on a schedule**, stored elsewhere, with `MASTER_KEY` kept separately. The scripts exist; nothing runs them yet.
-4. **Storage.** There is no limit per team, and the 5 GB Render disk holds two or three of the largest videos. Decide on S3 or limits before opening sign-up. S3 was not tested against a real bucket.
-5. **Render.** The new `render.yaml` (readiness check, clean stop, missing platform keys) is held back on the branch `claude/kind-mccarthy-m4ki0e`, because merging it can start a deployment. `docs/RENDER-DEPLOY.md` describes that version. New platform keys must be added by hand on an existing service.
+4. **Storage.** Limits per team now exist but are off unless `WORKSPACE_STORAGE_QUOTA_MB` is set. The 5 GB Render disk holds two or three of the largest videos. Decide on S3 or limits before opening sign-up. S3 was not tested against a real bucket.
+5. **Render.** The new `render.yaml` (readiness check, clean stop, missing platform keys) is held back on the branch `claude/kind-mccarthy-m4ki0e`, because merging it can start a deployment. **It must be corrected first:** see the end of [docs/STAGING.md](docs/STAGING.md). New platform keys must be added by hand on an existing service.
 6. **Docker build.** It was tested here with a local copy of the pinned Node image that adds this environment's certificate. Run one plain `docker compose build` before release.
 
 ## Known limits

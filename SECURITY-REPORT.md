@@ -9,14 +9,30 @@
 6. **HTTP Security Headers (`next.config.mjs`):** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and restrictive `Permissions-Policy`.
 7. **No Repeated Posts (`src/server/scheduler.ts`):** Exclusive claims with a renewed 5-minute lease, one post at a time per account, and a marker saved just before a post can go live. An unknown outcome after that marker is reported, never retried.
 8. **Request Size (`src/server/http.ts`):** JSON bodies are cut off at 1 MB while being read, before sign-in. Before this, one unauthenticated 300 MB request raised the server's memory from 438 MB to 1,654 MB.
-9. **Private Network Protection (`src/server/net-guard.ts`):** Webhook and Bluesky server addresses typed by users must resolve to public addresses, redirects are not followed, and replies are not shown.
-10. **Practice Channels:** Cannot be created in production, including through token import.
+9. **Private Network Protection (`src/server/net-guard.ts`):** Webhook and Bluesky server addresses typed by users must resolve to public addresses, redirects are not followed, and replies are not shown. For webhooks the address is checked at the moment of connecting. A receiver gets 5 seconds, and 500 bytes of its reply are read.
+10. **Practice Channels:** Cannot be created in production, including through token import, unless `ALLOW_SANDBOX_CHANNELS=true`, as on staging.
 11. **Error Messages:** Database errors go to the log only. Health checks return counts and fixed text.
 12. **Dependencies:** Exact versions, base images pinned by digest, `npm audit` clean on 25 December 2026 after moving to zod 4.6.7 (GHSA-mrhx-c7xc-m3w5).
 
+## Closed on 26 December 2026
+
+Each was reproduced on `1117ae3` first. The tests are in `test/staging.integration.ts`, `test/postgres.integration.ts` and `e2e/staging.spec.ts`.
+
+| Gap on `1117ae3` | Now |
+| --- | --- |
+| The first visitor to a new server became its operator | Needs `SETUP_CODE`. Two people signing up at once cannot both become operator |
+| Anyone could sign up, with no way to prevent it | `SIGNUP_MODE=invite` |
+| No storage limit | A limit per team that covers uploads still running, and at most 10 workspaces per person |
+| Media opened for anyone with the address, and was cached for a year | Team members, or a signed link that expires. The S3 bucket can be private |
+| A webhook saved with `http://` could be redirected to an internal server, and the reply was stored | Refused when connecting |
+| A webhook reply without an end kept the worker busy and grew its memory by 580 MB in 12 seconds (not documented before) | Cut off |
+| Changing `MASTER_KEY` lost every login | `MASTER_KEY_PREVIOUS` and `npm run rotate-key` |
+| No Content-Security-Policy | One-time codes for scripts on every page; nothing at all may run from `/api` and media addresses |
+
 ## Known Gaps
-- **Webhooks saved earlier with `http://`:** the address is checked and then looked up again when called, so a hostile DNS server could still redirect that one request inside the network. New webhooks must use https, where the certificate check stops this.
-- **No storage quota per team.** One team can fill the media disk.
-- **Media links are public** to anyone who has the unguessable address, because platforms must be able to download the files.
-- **`MASTER_KEY` cannot be rotated** without reconnecting every channel.
-- **No Content-Security-Policy header** and no independent penetration test.
+- **No independent penetration test.** The tests above were written by the same hands as the code.
+- **No second sign-in factor**, including for the operator.
+- **Bluesky server addresses** are checked, then looked up again when called. They must use https, where the certificate check stops a redirect inside the network.
+- **Anyone who has a signed link can open that one file** until it expires: two hours for platforms, one hour for API clients, five minutes for S3.
+- **Styles** may be written inline (`style-src 'unsafe-inline'`), and pictures may come from any https address, because profile pictures do.
+- **S3 was tested against a stand-in**, not a real bucket.

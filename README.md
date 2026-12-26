@@ -27,7 +27,7 @@ Open **http://localhost:3000**.
 ## Production SaaS / Self-Hosted Docker Compose
 ```sh
 cp .env.example .env
-# Set POSTGRES_PASSWORD, MASTER_KEY (`openssl rand -hex 32`), DEMO_MODE=false, APP_ORIGIN=https://your-domain.com
+# Set POSTGRES_PASSWORD, MASTER_KEY (`openssl rand -hex 32`), SETUP_CODE (`openssl rand -hex 16`), DEMO_MODE=false, APP_ORIGIN=https://your-domain.com
 # Add your operator OAuth keys once (see docs/providers-setup.md)
 docker compose up -d --build --wait
 ```
@@ -46,6 +46,7 @@ npm run test:e2e:all              # starts its own servers; needs the build abov
 ## Documentation
 - [Release Readiness Report](RELEASE-READINESS.md)
 - [Running it yourself: install, health, backup, restore](docs/SELF-HOSTING.md)
+- [Staging on Render: deployment and rollback checklist](docs/STAGING.md)
 - [Test-Account Publishing Checklist](docs/TEST-ACCOUNT-CHECKLIST.md)
 - [Operator 1-Click OAuth Setup Guide (Instagram, Meta, TikTok, YouTube, X, LinkedIn, Threads)](docs/providers-setup.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)
