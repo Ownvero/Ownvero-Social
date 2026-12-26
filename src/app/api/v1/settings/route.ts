@@ -6,9 +6,10 @@ import { encryptSecret, hashToken, randomId } from '@/server/crypto';
 import { recordAuditLog } from '@/server/auth';
 import { removeMember } from '@/server/accounts';
 import { inviteLink, isEmailEnabled, sendInviteEmail } from '@/server/email';
+import { assertPublicUrl } from '@/server/net-guard';
 import { takeAttempt, tooManyMessage } from '@/server/rate-limit';
 import { getProviderReadiness } from '@/server/providers/registry';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -76,7 +77,7 @@ export async function POST(req: NextRequest) {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = SettingsActionSchema.parse(await req.json());
+    const body = SettingsActionSchema.parse(await readJson(req));
     const wsId = guard.ctx.workspace.id;
 
     if (body.kind === 'tag') {
@@ -125,6 +126,7 @@ export async function POST(req: NextRequest) {
       if (guard.ctx.workspace.role !== 'OWNER' && guard.ctx.workspace.role !== 'ADMIN') {
         return fail('Only Owners or Admins can manage webhooks.', 403);
       }
+      await assertPublicUrl(body.url, { httpsOnly: true });
       const id = randomId('wh');
       const signingSecret = `whsec_${crypto.randomBytes(20).toString('hex')}`;
       await db.query(

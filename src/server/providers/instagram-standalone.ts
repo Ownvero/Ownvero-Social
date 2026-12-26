@@ -1,4 +1,6 @@
-import { fetchJsonOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type SocialProviderAdapter } from './types';
+import { attachedMedia, withHostedPhotos } from './publish-media';
+import { INSTAGRAM_GRAPH, PermanentPublishError, fetchJsonOrThrow, fetchTokenOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type ResolvedMediaItem, type SocialProviderAdapter } from './types';
+import type { SlideItem } from '@/shared/contracts';
 
 const IG_SCOPES = [
   'instagram_business_basic',
@@ -17,7 +19,7 @@ function getConfig() {
 async function pollInstagramContainer(
   containerId: string,
   accessToken: string,
-  baseUrl = 'https://graph.instagram.com/v22.0'
+  baseUrl = INSTAGRAM_GRAPH
 ): Promise<void> {
   for (let attempt = 0; attempt < 24; attempt++) {
     const status = await fetchJsonOrThrow<{ status_code?: string; status?: string }>(
@@ -25,7 +27,7 @@ async function pollInstagramContainer(
     );
     if (status.status_code === 'FINISHED' || status.status_code === 'PUBLISHED') return;
     if (status.status_code === 'ERROR' || status.status_code === 'EXPIRED') {
-      throw new Error(`Instagram media processing failed (${status.status_code}): ${status.status ?? 'unknown'}`);
+      throw new PermanentPublishError(`Instagram could not process the file (${status.status ?? status.status_code}).`);
     }
     await new Promise((r) => setTimeout(r, 2500));
   }
@@ -110,7 +112,7 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
       profile_picture_url?: string;
       account_type?: string;
     }>(
-      `https://graph.instagram.com/v22.0/me?fields=id,user_id,username,name,profile_picture_url,account_type&access_token=${encodeURIComponent(longLived.access_token)}`
+      `${INSTAGRAM_GRAPH}/me?fields=id,user_id,username,name,profile_picture_url,account_type&access_token=${encodeURIComponent(longLived.access_token)}`
     );
 
     const accountId = String(me.user_id || me.id || shortLived.user_id);
@@ -132,7 +134,7 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
     const url = new URL('https://graph.instagram.com/refresh_access_token');
     url.searchParams.set('grant_type', 'ig_refresh_token');
     url.searchParams.set('access_token', currentAccessToken);
-    const refreshed = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
+    const refreshed = await fetchTokenOrThrow<{ access_token: string; expires_in?: number }>(url.toString());
     return {
       accessToken: refreshed.access_token,
       refreshToken: refreshed.access_token,
@@ -140,30 +142,43 @@ export const instagramStandaloneAdapter: SocialProviderAdapter = {
     };
   },
 
-  publish: (input: PublishRequest) => publishToInstagram(input, 'https://graph.instagram.com/v22.0'),
+  publish: (input: PublishRequest) => publishToInstagram(input, INSTAGRAM_GRAPH),
 };
 
 /** Shared by both Instagram logins; only the Graph host differs. */
 export async function publishToInstagram(input: PublishRequest, base: string): Promise<PublishResult> {
   const slide = input.items[0];
-  if (!slide) throw new Error('Instagram post requires content.');
-  const media = slide.mediaIds.map((id) => input.mediaById[id]).filter((m): m is NonNullable<typeof m> => Boolean(m));
-  if (!media.length) {
-    throw new Error('Instagram requires at least one image or video asset.');
+  if (!slide) throw new PermanentPublishError('Instagram post requires content.');
+  const attached = attachedMedia(input, slide);
+  if (!attached.length) {
+    throw new PermanentPublishError('Instagram requires at least one image or video asset.');
   }
-  if (media.some((m) => /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(m.publicUrl))) {
-    throw new Error(
-      'Instagram requires a public HTTPS media URL (Meta servers cannot download from localhost). Configure S3 storage or deploy to an HTTPS domain to publish live media to Instagram.'
+  if (attached.length > 10) throw new PermanentPublishError('Instagram takes up to 10 photos and videos in one post.');
+  if (attached.some((m) => /^http:\/\//i.test(m.publicUrl))) {
+    throw new PermanentPublishError(
+      'Instagram downloads media from this app, so the app must be on a public HTTPS address to post photos or videos. The person who runs the app can set APP_ORIGIN or S3 storage.'
     );
   }
 
+  // Instagram only documents JPEG, up to 8 MB.
+  return withHostedPhotos(attached, { types: ['image/jpeg'], maxBytes: 8 * 1024 * 1024 }, (media) =>
+    sendToInstagram(input, media, slide, base)
+  );
+}
+
+async function sendToInstagram(
+  input: PublishRequest,
+  media: ResolvedMediaItem[],
+  slide: SlideItem,
+  base: string
+): Promise<PublishResult> {
   const { settings } = input;
   const collaborators = settings.collaborators?.length ? { collaborators: settings.collaborators } : {};
   let creationId: string;
 
   if (media.length > 1 || input.format === 'CAROUSEL') {
     const childIds: string[] = [];
-    for (const m of media.slice(0, 10)) {
+    for (const m of media) {
       const body: Record<string, string> = {
         is_carousel_item: 'true',
         access_token: input.accessToken,
@@ -223,6 +238,7 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
   // Images and carousels can also still be processing; publishing too early is rejected.
   await pollInstagramContainer(creationId, input.accessToken, base);
 
+  await input.beforePublish?.();
   const published = await fetchJsonOrThrow<{ id: string }>(
     `${base}/${input.externalAccountId}/media_publish`,
     {
@@ -233,6 +249,7 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
   );
 
   let firstCommentExternalId: string | undefined;
+  let warning: string | undefined;
   if (input.firstComment?.trim() && input.format !== 'STORY') {
     // The post is already live here. Throwing would make the scheduler retry and publish it twice.
     const comment = await fetchJsonOrThrow<{ id: string }>(`${base}/${published.id}/comments`, {
@@ -240,7 +257,7 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: input.firstComment.trim(), access_token: input.accessToken }),
     }).catch((err: unknown) => {
-      console.error('[instagram] first comment failed:', err instanceof Error ? err.message : err);
+      warning = `The post is live, but the first comment was refused: ${err instanceof Error ? err.message : 'unknown error'}`;
       return undefined;
     });
     firstCommentExternalId = comment?.id;
@@ -254,5 +271,6 @@ export async function publishToInstagram(input: PublishRequest, base: string): P
     externalPostId: published.id,
     externalUrl: permalinkRes.permalink || `https://instagram.com/${input.username}`,
     firstCommentExternalId,
+    warning,
   };
 }

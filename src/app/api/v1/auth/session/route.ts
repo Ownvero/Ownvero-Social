@@ -13,7 +13,7 @@ import {
 import { acceptInvite, assertInviteFor, confirmEmail, ensureWorkspace, findInvite, issueToken } from '@/server/accounts';
 import { hashPassword } from '@/server/crypto';
 import { isEmailEnabled, sendAccountExistsEmail, sendVerifyEmail } from '@/server/email';
-import { fail, handleRouteError, ok, signedInResponse } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, signedInResponse } from '@/server/http';
 import { clientIp, limitKey, returnAttempt, takeAttempt, tooManyMessage } from '@/server/rate-limit';
 
 export const dynamic = 'force-dynamic';
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = AuthActionSchema.parse(await req.json());
+    const body = AuthActionSchema.parse(await readJson(req));
     return body.action === 'register' ? await register(req, body) : await login(req, body);
   } catch (err) {
     return handleRouteError(err);

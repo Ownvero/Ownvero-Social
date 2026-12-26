@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 import { AccountError } from './accounts';
 import { SESSION_COOKIE_NAME, createSession, hasMinRole, resolveAuthFromRequest, type AuthenticatedContext } from './auth';
 import { getAppOrigin, type DbClient } from './db';
+import { PermanentPublishError } from './providers/types';
 import type { WorkspaceRole } from '@/shared/contracts';
 
 export function resolveRequestOrigin(req: NextRequest): string {
@@ -16,6 +17,38 @@ export function resolveRequestOrigin(req: NextRequest): string {
     return `https://${host}`.replace(/\/+$/, '');
   }
   return getAppOrigin();
+}
+
+/** Far above any real post, and small enough that a flood of requests cannot fill the server's memory. */
+const MAX_JSON_BYTES = 1024 * 1024;
+
+class BadRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+/** Use instead of req.json(), which reads a body of any size into memory, even before sign-in. */
+export async function readJson(req: Request): Promise<unknown> {
+  const tooLarge = () => new BadRequestError('This request is too large.', 413);
+  if (Number(req.headers.get('content-length')) > MAX_JSON_BYTES) throw tooLarge();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (req.body) {
+    for await (const chunk of req.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > MAX_JSON_BYTES) throw tooLarge();
+      chunks.push(chunk);
+    }
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new BadRequestError('The request is not valid JSON.', 400);
+  }
 }
 
 export function ok<T>(data: T, status = 200): NextResponse {
@@ -61,7 +94,14 @@ export function handleRouteError(err: unknown): NextResponse {
   if (err instanceof ZodError) {
     return fail('Invalid request payload.', 400, err.flatten());
   }
+  if (err instanceof BadRequestError) return fail(err.message, err.status);
+  if (err instanceof PermanentPublishError) return fail(err.message, 400);
   if (err instanceof AccountError) return fail(err.message, err.status);
+  // Database errors name tables and values, which are for the server log only.
+  if (/^[0-9A-Z]{5}$/.test(String((err as { code?: unknown })?.code))) {
+    console.error('[api] database error:', err);
+    return fail('Something went wrong on the server. Please try again.', 500);
+  }
   const message = err instanceof Error ? err.message : 'Internal server error';
   const status = message.toLowerCase().includes('not found') ? 404 : 500;
   return fail(message, status);

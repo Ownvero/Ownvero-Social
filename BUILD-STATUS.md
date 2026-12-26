@@ -1,12 +1,34 @@
 # Build & Verification Status
 
-| Component | Status | Verification Evidence |
+Last checked 25 December 2026. Findings and open gates: [RELEASE-READINESS.md](RELEASE-READINESS.md).
+
+| Check | Result | Command |
 | --- | --- | --- |
-| PostgreSQL 16 + PGlite Dual DB & Checksummed Migrations | Complete | `test/platform.integration.ts` |
-| AES-256-GCM Credential Vault & scrypt Auth | Complete | `test/domain.test.ts` |
-| Multi-Tenant Workspaces, RBAC & Team Invites | Complete | `test/platform.integration.ts` |
-| 9 Social Providers (Instagram Standalone + Unified, TikTok, YouTube, X, LinkedIn, Threads, Facebook, Bluesky) | Photos and videos are built for all nine (TikTok: video only). The X, LinkedIn, Threads, Facebook and Bluesky media paths are tested against simulated platform replies, not yet on real accounts. | `src/server/providers/*`, `test/domain.test.ts` |
-| `SKIP LOCKED` Publisher Worker, Retries, Auto-Plugs & Recurring Posts | Complete | `test/platform.integration.ts` |
-| Calendar (Month/Queue + Drag-Drop), Composer + Live Previews, Channels Hub, Media Library, Content Studio, Analytics, Plugs & Settings | Complete | `e2e/studio.spec.ts` + live browser verification |
-| Public REST API (`/api/v1/public/*`) & HMAC-SHA256 Webhooks | Complete | `src/app/api/v1/public/*`, `src/server/webhooks.ts` |
-| Meta App Review Legal Routes (`/privacy`, `/data-deletion`, `/terms`) | Complete | `e2e/studio.spec.ts` |
+| Types | Pass | `npm run typecheck` |
+| Unit tests | 52 of 52 | `npm test` |
+| Integration tests, with PostgreSQL 16 | 48 of 48 | `TEST_DATABASE_URL=... npm run test:integration` |
+| Browser tests | 15 of 15 | `npm run test:e2e:all` |
+| Production build | Pass, no warnings | `npm run build` |
+| Docker Compose at 512 MB per container | Pass | `docker compose up -d --build --wait` |
+| Known vulnerabilities in dependencies | 0 | `npm audit` |
+
+## Components
+
+| Component | Status | Evidence |
+| --- | --- | --- |
+| Database, migrations, updating with existing drafts | Complete | `test/postgres.integration.ts` |
+| Publishing worker: claims, retries, crashes, repeats | Complete | `test/publish-safety.integration.ts`, `test/postgres.integration.ts` |
+| Uploads: large, interrupted, resumed | Complete | `test/media-upload.test.ts`, `test/security.integration.ts` |
+| Backup and restore | Complete | `test/postgres.integration.ts`, and by hand with Docker |
+| Teams, roles, separation between teams | Complete | `test/accounts.integration.ts`, `test/security.integration.ts` |
+| Calendar, composer, channels, media, analytics, settings | Complete | `e2e/` |
+| First comments and plugs | X and Instagram only, no delay | `FEATURE-PARITY.md` |
+| Publishing on the nine platform connections | **Simulated only** | `test/publish-media.test.ts`, `test/publish-safety.integration.ts` |
+
+## Verified on real accounts
+
+Fill in from [docs/TEST-ACCOUNT-CHECKLIST.md](docs/TEST-ACCOUNT-CHECKLIST.md).
+
+| Platform | Date | Result |
+| --- | --- | --- |
+| None yet | | |

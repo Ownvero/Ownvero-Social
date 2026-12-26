@@ -1,4 +1,5 @@
 import type { DbClient } from './db';
+import { assertPublicUrl } from './net-guard';
 import { decryptSecret, randomId, signWebhookPayload } from './crypto';
 
 export async function dispatchWorkspaceWebhooks(
@@ -38,6 +39,7 @@ export async function dispatchWorkspaceWebhooks(
     let status: number | null = null;
     let bodyText = '';
     try {
+      await assertPublicUrl(hook.url, { httpsOnly: false });
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
       const response = await fetch(hook.url, {
@@ -49,6 +51,7 @@ export async function dispatchWorkspaceWebhooks(
           'X-Ownvero-Signature': signature,
         },
         body: rawBody,
+        redirect: 'manual',
         signal: controller.signal,
       });
       clearTimeout(timeout);

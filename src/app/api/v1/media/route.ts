@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
-import { getDb } from '@/server/db';
-import { MediaInputError, appendUploadChunk, deleteStoredMedia } from '@/server/media';
+import { getDb, type DbClient } from '@/server/db';
+import { MediaInputError, appendUploadChunk, deleteStoredMedia, discardUpload, getUploadedBytes } from '@/server/media';
 import { UPLOAD_CHUNK_BYTES } from '@/shared/contracts';
 import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
 
@@ -13,6 +13,15 @@ export async function GET(req: NextRequest) {
     const db = await getDb();
     const folder = req.nextUrl.searchParams.get('folder');
 
+    // Lets an interrupted upload carry on from where it stopped.
+    const uploadId = req.nextUrl.searchParams.get('uploadId');
+    if (uploadId) {
+      const asset = await findAsset(db, guard.ctx.workspace.id, uploadId);
+      const receivedBytes = asset ? asset.bytes : getUploadedBytes(guard.ctx.workspace.id, uploadId);
+      if (receivedBytes === null) return fail('There is no unfinished upload with this id.', 404);
+      return ok({ uploadId, receivedBytes, ...(asset ? { asset } : {}) });
+    }
+
     const res = await db.query(
       `SELECT id, filename, mime_type, kind, bytes, width, height, duration_seconds,
               storage_driver, public_url, folder, tags, alt_text, created_at
@@ -24,8 +33,18 @@ export async function GET(req: NextRequest) {
 
     return ok({ assets: res.rows });
   } catch (err) {
+    if (err instanceof MediaInputError) return fail(err.message, err.status);
     return handleRouteError(err);
   }
+}
+
+async function findAsset(db: DbClient, workspaceId: string, id: string) {
+  const res = await db.query<{ id: string; bytes: number }>(
+    `SELECT id, filename, mime_type, kind, bytes, public_url, folder, alt_text
+     FROM media_assets WHERE id = $1 AND workspace_id = $2`,
+    [id, workspaceId]
+  );
+  return res.rows[0] ?? null;
 }
 
 /** Multipart framing around one file of at most UPLOAD_CHUNK_BYTES. */
@@ -83,6 +102,11 @@ export async function POST(req: NextRequest) {
       chunk = new Uint8Array(await req.arrayBuffer());
     }
 
+    const db = await getDb();
+    // The reply to the last chunk can get lost. Sending it again returns the file that is already there.
+    const finished = uploadId ? await findAsset(db, guard.ctx.workspace.id, uploadId) : null;
+    if (finished) return ok({ asset: finished }, 200);
+
     const result = await appendUploadChunk({
       workspaceId: guard.ctx.workspace.id,
       uploadId,
@@ -97,12 +121,12 @@ export async function POST(req: NextRequest) {
 
     folder = folder.slice(0, 60);
     altText = altText.slice(0, 300);
-    const db = await getDb();
     await db.query(
       `INSERT INTO media_assets (
          id, workspace_id, uploaded_by, filename, mime_type, kind, bytes,
          storage_driver, storage_key, public_url, folder, alt_text
-       ) VALUES ($1, $2, (SELECT id FROM users WHERE id = $3), $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+       ) VALUES ($1, $2, (SELECT id FROM users WHERE id = $3), $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       ON CONFLICT (id) DO NOTHING`,
       [
         stored.id,
         guard.ctx.workspace.id,
@@ -118,6 +142,8 @@ export async function POST(req: NextRequest) {
         altText,
       ]
     );
+
+    discardUpload(guard.ctx.workspace.id, stored.id);
 
     return ok(
       {

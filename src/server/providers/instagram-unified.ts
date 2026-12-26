@@ -1,5 +1,5 @@
 import { publishToInstagram } from './instagram-standalone';
-import { fetchJsonOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type SocialProviderAdapter } from './types';
+import { FACEBOOK_GRAPH, FACEBOOK_LOGIN, fetchJsonOrThrow, type AuthenticatedAccount, type OAuthCallbackParams, type OAuthStartParams, type PublishRequest, type PublishResult, type SocialProviderAdapter } from './types';
 
 const META_SCOPES = [
   'instagram_basic',
@@ -44,7 +44,7 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
 
   buildAuthUrl({ origin, state }: OAuthStartParams) {
     const { appId, configId } = getConfig();
-    const url = new URL('https://www.facebook.com/v22.0/dialog/oauth');
+    const url = new URL(FACEBOOK_LOGIN);
     url.searchParams.set('client_id', appId);
     url.searchParams.set('redirect_uri', this.getRedirectUri(origin));
     url.searchParams.set('response_type', 'code');
@@ -60,7 +60,7 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
 
   async exchangeCode({ origin, code }: OAuthCallbackParams): Promise<AuthenticatedAccount> {
     const { appId, appSecret } = getConfig();
-    const tokenUrl = new URL('https://graph.facebook.com/v22.0/oauth/access_token');
+    const tokenUrl = new URL(`${FACEBOOK_GRAPH}/oauth/access_token`);
     tokenUrl.searchParams.set('client_id', appId);
     tokenUrl.searchParams.set('client_secret', appSecret);
     tokenUrl.searchParams.set('redirect_uri', this.getRedirectUri(origin));
@@ -68,7 +68,7 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
 
     const shortTok = await fetchJsonOrThrow<{ access_token: string; expires_in?: number }>(tokenUrl.toString());
 
-    const longUrl = new URL('https://graph.facebook.com/v22.0/oauth/access_token');
+    const longUrl = new URL(`${FACEBOOK_GRAPH}/oauth/access_token`);
     longUrl.searchParams.set('grant_type', 'fb_exchange_token');
     longUrl.searchParams.set('client_id', appId);
     longUrl.searchParams.set('client_secret', appSecret);
@@ -83,7 +83,7 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
     const assigned = await fetchJsonOrThrow<{
       data?: Array<{ id: string; username: string; name?: string; profile_picture_url?: string }>;
     }>(
-      `https://graph.facebook.com/v22.0/me/assigned_instagram_accounts?fields=id,username,name,profile_picture_url&access_token=${encodeURIComponent(longTok.access_token)}`
+      `${FACEBOOK_GRAPH}/me/assigned_instagram_accounts?fields=id,username,name,profile_picture_url&access_token=${encodeURIComponent(longTok.access_token)}`
     ).catch(() => ({ data: [] }));
 
     igAccount = assigned.data?.[0];
@@ -94,7 +94,7 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
           instagram_business_account?: { id: string; username: string; name?: string; profile_picture_url?: string };
         }>;
       }>(
-        `https://graph.facebook.com/v22.0/me/accounts?fields=instagram_business_account{id,username,name,profile_picture_url}&access_token=${encodeURIComponent(longTok.access_token)}`
+        `${FACEBOOK_GRAPH}/me/accounts?fields=instagram_business_account{id,username,name,profile_picture_url}&access_token=${encodeURIComponent(longTok.access_token)}`
       );
       igAccount = pages.data?.find((p) => p.instagram_business_account)?.instagram_business_account;
     }
@@ -119,5 +119,5 @@ export const instagramUnifiedAdapter: SocialProviderAdapter = {
     };
   },
 
-  publish: (input: PublishRequest) => publishToInstagram(input, 'https://graph.facebook.com/v22.0'),
+  publish: (input: PublishRequest) => publishToInstagram(input, FACEBOOK_GRAPH),
 };

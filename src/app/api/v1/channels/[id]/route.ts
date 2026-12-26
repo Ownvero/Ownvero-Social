@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { recordAuditLog } from '@/server/auth';
 import { PostingSlotSchema } from '@/shared/contracts';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,7 +21,7 @@ export async function PATCH(
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const { id } = await context.params;
-    const body = UpdateChannelSchema.parse(await req.json());
+    const body = UpdateChannelSchema.parse(await readJson(req));
     const db = await getDb();
 
     const existing = await db.query<{ id: string }>(

@@ -6,7 +6,7 @@ import { recordAuditLog } from '@/server/auth';
 import { getProviderReadiness } from '@/server/providers/registry';
 import { authenticateBlueskyCredentials } from '@/server/providers/social-adapters';
 import { PROVIDER_IDS } from '@/shared/contracts';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,6 +41,10 @@ const ConnectChannelSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
+/** A practice channel reports posts as published without sending them, so real customers must not get one. */
+const sandboxAllowed = () => isDemoMode() || process.env.ALLOW_SANDBOX_CHANNELS === 'true';
+const SANDBOX_REFUSED = 'Sandbox connections are disabled in production mode. Use live OAuth.';
+
 export async function GET(req: NextRequest) {
   try {
     const guard = await requireAuth(req, 'VIEWER');
@@ -72,7 +76,7 @@ export async function POST(req: NextRequest) {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = ConnectChannelSchema.parse(await req.json());
+    const body = ConnectChannelSchema.parse(await readJson(req));
 
     if (body.kind === 'bluesky') {
       const account = await authenticateBlueskyCredentials({
@@ -88,6 +92,11 @@ export async function POST(req: NextRequest) {
          ) VALUES ($1, $2, 'bluesky', $3, $4, $5, $6, 'live', 'CONNECTED', $7, $8::jsonb, $9::jsonb, NOW())
          ON CONFLICT (workspace_id, provider, external_account_id) DO UPDATE
          SET access_token_enc = EXCLUDED.access_token_enc,
+             username = EXCLUDED.username,
+             display_name = EXCLUDED.display_name,
+             profile_url = EXCLUDED.profile_url,
+             metadata = social_channels.metadata || EXCLUDED.metadata,
+             connection_mode = 'live',
              status = 'CONNECTED',
              last_error = NULL,
              updated_at = NOW()`,
@@ -118,6 +127,7 @@ export async function POST(req: NextRequest) {
       if (guard.ctx.workspace.role !== 'OWNER' && guard.ctx.workspace.role !== 'ADMIN') {
         return fail('Only Owners or Admins can import direct channel tokens.', 403);
       }
+      if (body.connectionMode === 'sandbox' && !sandboxAllowed()) return fail(SANDBOX_REFUSED, 403);
       const id = randomId('ch');
       const expiresAt = body.expiresInSeconds
         ? new Date(Date.now() + body.expiresInSeconds * 1000).toISOString()
@@ -176,9 +186,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Sandbox connection for instant local evaluation/testing
-    if (!isDemoMode() && process.env.ALLOW_SANDBOX_CHANNELS !== 'true') {
-      return fail('Sandbox connections are disabled in production mode. Use live OAuth.', 403);
-    }
+    if (!sandboxAllowed()) return fail(SANDBOX_REFUSED, 403);
 
     const cleanHandle = body.username.trim().replace(/^@/, '').toLowerCase();
     const id = randomId('ch');

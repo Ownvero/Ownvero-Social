@@ -1,0 +1,19 @@
+# Secrets and local data must never end up in an image.
+.env
+.env.*
+!.env.example
+.data
+backups
+.git
+.github
+node_modules
+.next
+playwright-report
+test-results
+coverage
+e2e
+test
+docs
+*.md
+*.log
+*.tsbuildinfo

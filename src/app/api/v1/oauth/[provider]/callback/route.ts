@@ -1,9 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getDb } from '@/server/db';
 import { encryptSecret, randomId } from '@/server/crypto';
-import { recordAuditLog } from '@/server/auth';
+import { recordAuditLog, resolveAuthFromRequest } from '@/server/auth';
 import { getProviderAdapter } from '@/server/providers/registry';
 import { resolveRequestOrigin } from '@/server/http';
+import { PROVIDER_CATALOG, type ProviderId } from '@/shared/contracts';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,44 +19,43 @@ export async function GET(
   const error = req.nextUrl.searchParams.get('error');
   const errorDesc = req.nextUrl.searchParams.get('error_description');
 
-  if (error) {
+  const back = (message: string) => {
     const dest = new URL('/channels', origin);
-    dest.searchParams.set('oauthError', errorDesc || error);
+    dest.searchParams.set('oauthError', message);
     return NextResponse.redirect(dest);
-  }
+  };
+  const name = PROVIDER_CATALOG[provider as ProviderId]?.name ?? provider;
 
-  if (!code || !state) {
-    const dest = new URL('/channels', origin);
-    dest.searchParams.set('oauthError', 'Missing authorization code or state.');
-    return NextResponse.redirect(dest);
+  if (error === 'access_denied' || error === 'user_cancelled_login' || error === 'user_cancelled_authorize') {
+    return back(
+      `${name} was not connected because access was not given. If you did not press Cancel, this account may not be a tester of the ${name} app yet.`
+    );
   }
+  if (error) return back(`${name} answered: ${(errorDesc || error).slice(0, 200)}`);
+  if (!code || !state) return back('Missing authorization code or state. Please click Connect again.');
 
   try {
     const db = await getDb();
+    const auth = await resolveAuthFromRequest(req, db);
+    if (!auth) return back(`Sign in at ${origin} first, then click Connect again.`);
+
+    // Only the person who clicked Connect may finish it, and only once. Otherwise someone could send their own
+    // unfinished link to another person and receive access to that person's social account.
     const stRes = await db.query<{
-      state: string;
       workspace_id: string;
       user_id: string;
-      provider: string;
       code_verifier: string;
       redirect_after: string;
-      expires_at: string;
-      consumed_at: string | null;
-    }>('SELECT * FROM oauth_states WHERE state = $1', [state]);
-
+    }>(
+      `UPDATE oauth_states s SET consumed_at = NOW()
+       WHERE state = $1 AND provider = $2 AND user_id = $3 AND consumed_at IS NULL AND expires_at > NOW()
+         AND EXISTS (SELECT 1 FROM workspace_members m
+                     WHERE m.workspace_id = s.workspace_id AND m.user_id = s.user_id AND m.role <> 'VIEWER')
+       RETURNING workspace_id, user_id, code_verifier, redirect_after`,
+      [state, provider, auth.user.id]
+    );
     const row = stRes.rows[0];
-    if (
-      !row ||
-      row.provider !== provider ||
-      row.consumed_at !== null ||
-      new Date(row.expires_at).getTime() < Date.now()
-    ) {
-      const dest = new URL('/channels', origin);
-      dest.searchParams.set('oauthError', 'OAuth session expired or invalid. Please click Connect again.');
-      return NextResponse.redirect(dest);
-    }
-
-    await db.query('UPDATE oauth_states SET consumed_at = NOW() WHERE state = $1', [state]);
+    if (!row) return back('This connection link expired, was already used, or was started by someone else. Please click Connect again.');
 
     const adapter = getProviderAdapter(provider);
     const account = await adapter.exchangeCode({
@@ -121,8 +121,7 @@ export async function GET(
     dest.searchParams.set('handle', account.username);
     return NextResponse.redirect(dest);
   } catch (err) {
-    const dest = new URL('/channels', origin);
-    dest.searchParams.set('oauthError', err instanceof Error ? err.message.slice(0, 220) : 'OAuth failed');
-    return NextResponse.redirect(dest);
+    console.error(`[oauth] connecting ${provider} failed:`, err);
+    return back(`${name} was not connected. ${err instanceof Error ? err.message.slice(0, 200) : 'Please try again.'}`);
   }
 }

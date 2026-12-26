@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { getDb } from '@/server/db';
 import { randomId } from '@/server/crypto';
-import { fail, handleRouteError, ok, requireAuth } from '@/server/http';
+import { fail, handleRouteError, ok, readJson, requireAuth } from '@/server/http';
 
 export const dynamic = 'force-dynamic';
 
@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = CreatePlugSchema.parse(await req.json());
+    const body = CreatePlugSchema.parse(await readJson(req));
     const id = randomId('plg');
     await db.query(
       `INSERT INTO auto_plugs (
@@ -73,7 +73,7 @@ export async function PATCH(req: NextRequest) {
     const guard = await requireAuth(req, 'EDITOR');
     if ('response' in guard) return guard.response;
     const db = await getDb();
-    const body = PatchPlugSchema.parse(await req.json());
+    const body = PatchPlugSchema.parse(await readJson(req));
     const updated = await db.query(
       `UPDATE auto_plugs
        SET enabled = COALESCE($1, enabled),

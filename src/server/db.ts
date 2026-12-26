@@ -32,6 +32,13 @@ class PgPoolClient implements DbClient {
 
   async transaction<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
+    // The pool only listens while a connection is idle. One that drops in here would end the process.
+    let dropped: Error | undefined;
+    const onError = (err: Error) => {
+      dropped = err;
+      console.error('[db] connection dropped during a transaction:', err.message);
+    };
+    client.on('error', onError);
     try {
       await client.query('BEGIN');
       const tx: DbClient = {
@@ -50,10 +57,11 @@ class PgPoolClient implements DbClient {
       await client.query('COMMIT');
       return out;
     } catch (err) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch((e: Error) => (dropped ??= e));
       throw err;
     } finally {
-      client.release();
+      client.off('error', onError);
+      client.release(dropped);
     }
   }
 
@@ -165,45 +173,59 @@ export async function createDbClient(databaseUrl?: string): Promise<DbClient> {
   return new PGliteDbClient(pg);
 }
 
-export async function runMigrations(db: DbClient): Promise<string[]> {
-  const migrationsDir = path.resolve(process.cwd(), 'migrations');
-  if (!fs.existsSync(migrationsDir)) return [];
+const MIGRATION_LOCK = 727_000;
 
-  const files = fs
-    .readdirSync(migrationsDir)
+export function listMigrations(): Array<{ file: string; sql: string; checksum: string }> {
+  const dir = path.resolve(process.cwd(), 'migrations');
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
     .filter((f) => f.endsWith('.sql'))
-    .sort();
+    .sort()
+    .map((file) => {
+      const sql = fs.readFileSync(path.join(dir, file), 'utf8');
+      return { file, sql, checksum: crypto.createHash('sha256').update(sql).digest('hex') };
+    });
+}
 
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS _migrations (
-      id TEXT PRIMARY KEY,
-      checksum TEXT NOT NULL,
-      applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-  `);
+export async function runMigrations(db: DbClient): Promise<string[]> {
+  const files = listMigrations();
+  if (!files.length) return [];
 
-  const appliedRes = await db.query<{ id: string; checksum: string }>('SELECT id, checksum FROM _migrations');
-  const applied = new Map(appliedRes.rows.map((r) => [r.id, r.checksum]));
+  // Web, worker and the migrate step can all start at once, so they take turns. Each file and its record
+  // are saved together: a crash halfway leaves nothing half applied.
+  const inTurn = <T>(fn: (tx: DbClient) => Promise<T>) =>
+    db.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK]);
+      return fn(tx);
+    });
+
+  await inTurn((tx) =>
+    tx.exec(`
+      CREATE TABLE IF NOT EXISTS _migrations (
+        id TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
+        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `)
+  );
+
   const newlyApplied: string[] = [];
-
-  for (const file of files) {
-    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-    const checksum = crypto.createHash('sha256').update(sql).digest('hex');
-    const existing = applied.get(file);
-    if (existing) {
-      if (existing !== checksum) {
-        throw new Error(`Migration checksum mismatch for ${file}. Do not edit applied migrations.`);
+  for (const { file, sql, checksum } of files) {
+    const applied = await inTurn(async (tx) => {
+      const existing = (await tx.query<{ checksum: string }>('SELECT checksum FROM _migrations WHERE id = $1', [file])).rows[0];
+      if (existing) {
+        if (existing.checksum !== checksum) {
+          throw new Error(`Migration checksum mismatch for ${file}. Do not edit applied migrations.`);
+        }
+        return false;
       }
-      continue;
-    }
-    await db.exec(sql);
-    await db.query('INSERT INTO _migrations (id, checksum) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [
-      file,
-      checksum,
-    ]);
-    newlyApplied.push(file);
+      await tx.exec(sql);
+      await tx.query('INSERT INTO _migrations (id, checksum) VALUES ($1, $2)', [file, checksum]);
+      return true;
+    });
+    if (applied) newlyApplied.push(file);
   }
-
   return newlyApplied;
 }
 
@@ -211,13 +233,22 @@ export async function getDb(): Promise<DbClient> {
   if (!globalForDb.__ownveroDbPromise) {
     globalForDb.__ownveroDbPromise = (async () => {
       const db = await createDbClient();
-      await runMigrations(db);
-      if (isDemoMode()) {
-        const { ensureDemoSeeded } = await import('./seed');
-        await ensureDemoSeeded(db);
+      try {
+        await runMigrations(db);
+        if (isDemoMode()) {
+          const { ensureDemoSeeded } = await import('./seed');
+          await ensureDemoSeeded(db);
+        }
+      } catch (err) {
+        await db.close().catch(() => {});
+        throw err;
       }
       return db;
     })();
+    // Remembering a failure would keep the app broken after the database comes back.
+    globalForDb.__ownveroDbPromise.catch(() => {
+      globalForDb.__ownveroDbPromise = undefined;
+    });
   }
   return globalForDb.__ownveroDbPromise;
 }

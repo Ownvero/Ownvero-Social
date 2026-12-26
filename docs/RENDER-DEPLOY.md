@@ -1,8 +1,8 @@
 # Deploying Ownvero Social on Render
 
-1. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → select **`Ownvero/SOCIAL-PUBLISHING-PLATFORM`**.
-2. Render reads `render.yaml`, provisions PostgreSQL 16 + the web service + background scheduler + 5 GB media disk, and prompts you for your OAuth keys (`META_APP_ID`, `META_APP_SECRET`, `META_UNIFIED_CONFIG_ID`, `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`).
-3. Once deployed, copy your live HTTPS URL (e.g. `https://ownvero-social.onrender.com`) and update the 3 redirect URIs:
+1. Open [Render Blueprints](https://dashboard.render.com/blueprints) → **New Blueprint Instance** → select **`Ownvero/Ownvero-Social`**.
+2. Render reads `render.yaml`, provisions PostgreSQL 16 + the web service + background scheduler + 5 GB media disk, and prompts you for your OAuth keys. Leave the ones you do not have yet empty. Render only asks when the Blueprint is first created; on an existing service, add new keys under **Environment** ([Render's Blueprint reference](https://render.com/docs/blueprint-spec)).
+3. Once deployed, copy your live HTTPS URL (e.g. `https://ownvero-social.onrender.com`) and update the redirect URIs (the full list is in [providers-setup.md](providers-setup.md)):
    - **Meta (`Bang On Studio` → Unified Login):** `https://YOUR-RENDER-URL/api/v1/oauth/instagram-unified/callback`
    - **Google Cloud (`AskLibz Social` → Clients):** `https://YOUR-RENDER-URL/api/v1/oauth/youtube/callback`
    - **TikTok Developers:** `https://YOUR-RENDER-URL/api/v1/oauth/tiktok/callback`
@@ -11,6 +11,14 @@
    - **Meta:** Complete Business Verification + request Advanced Access for `instagram_content_publish`.
    - **Google:** Click **Publish App** in Google Auth Platform → Audience + submit verification for `youtube.upload`.
    - **TikTok:** Submit the Production app for Login Kit + Content Posting API review.
+
+## Running it
+
+- **Copy `MASTER_KEY`** from the Environment page to a safe place. Render generates it, and a database backup cannot be used without it.
+- Render uses `/api/v1/health/ready` to decide whether a new version may take over. Point an outside monitor at `/api/v1/health/worker` to hear about posts that are not going out.
+- Publishing runs inside the web server on this plan. At a deploy Next.js decides when the process ends, so a post being sent may be cut off. It is then marked as failed with a request to check the platform, never sent twice. A separate worker avoids this but needs S3 storage, because a Render disk belongs to one service.
+- The 5 GB disk holds two or three videos of the largest size. Enlarge it, or set the `S3_*` variables.
+- Backups: Render backs up the database according to its plan, but **not together with the media disk**. `scripts/backup.sh` with `DATABASE_URL` and `MEDIA_DIR` saves both. See [SELF-HOSTING.md](SELF-HOSTING.md).
 
 ## Account emails
 

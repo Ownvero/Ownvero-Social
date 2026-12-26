@@ -1,3 +1,4 @@
+import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH } from './providers/types';
 import { getAccessToken, type ChannelCredentials } from './channel-token';
 import type { DbClient } from './db';
 import { fetchJsonOrThrow } from './providers/types';
@@ -74,8 +75,8 @@ const instagram =
  * so neither is here.
  */
 const FETCHERS: Partial<Record<ProviderId, Fetcher>> = {
-  'instagram-unified': instagram('https://graph.facebook.com/v22.0'),
-  'instagram-standalone': instagram('https://graph.instagram.com/v22.0'),
+  'instagram-unified': instagram(FACEBOOK_GRAPH),
+  'instagram-standalone': instagram(INSTAGRAM_GRAPH),
 
   async youtube(posts, { accessToken }) {
     const stats = new Map<string, PostStats>();
@@ -155,7 +156,7 @@ const FETCHERS: Partial<Record<ProviderId, Fetcher>> = {
         likes?: { summary?: { total_count?: number } };
         comments?: { summary?: { total_count?: number } };
         shares?: { count?: number };
-      }>(`https://graph.facebook.com/v22.0/${externalId}?fields=${fields}&access_token=${encodeURIComponent(accessToken)}`);
+      }>(`${FACEBOOK_GRAPH}/${externalId}?fields=${fields}&access_token=${encodeURIComponent(accessToken)}`);
       return {
         views: null,
         likes: num(res.likes?.summary?.total_count),
